@@ -200,7 +200,20 @@ class Setup : Form {
             using(var src=Resource("app.msi"))
             using(var dest=File.Open(msi,FileMode.CreateNew,FileAccess.Write,FileShare.None))await src.CopyToAsync(dest);
             detail.Text="Windows Installer is setting up Vibegraph in\n"+folder;
-            string options=Options(msi,log,folder,start.Checked,desktop.Checked,repair);
+            // Windows refuses to "repair" with a newer build of the same version (1603, SecureRepair), so an
+            // installed copy is removed first. Without VIBEGRAPHCLEAN its settings, keys and caches stay.
+            if(repair){
+                detail.Text="Replacing the installed Vibegraph...";
+                int removed=await Task.Run(delegate{
+                    using(var p=Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"msiexec.exe"),
+                        "/x "+Code+" /qn /norestart REBOOT=ReallySuppress"){UseShellExecute=false})){
+                        p.WaitForExit();return p.ExitCode;
+                    }
+                });
+                if(removed!=0&&removed!=3010&&removed!=1605)throw new Exception("Could not replace the installed Vibegraph (Windows Installer returned "+removed+").");
+                detail.Text="Windows Installer is setting up Vibegraph in\n"+folder;
+            }
+            string options=Options(msi,log,folder,start.Checked,desktop.Checked,false);
             int result=await Task.Run(delegate{
                 using(var p=Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"msiexec.exe"),options){UseShellExecute=false})){
                     p.WaitForExit();return p.ExitCode;

@@ -20,7 +20,22 @@ The right sidebar renders interactive panels with [OpenUI for Svelte](https://ww
 
 Key storage is opt-in. The welcome sidebar and **Window > Take the Tour** open the guide. To uninstall, use **Windows Settings > Apps > Installed apps > Vibegraph**. Local data cleanup is checked by default. Uncheck it to retain your settings, presets, saved keys and caches for a reinstall.
 
-To run from source, install Node.js 20+, Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run `npm ci` and then `npm run tauri dev` from the project root. See [build instructions](BUILD.md) and the [code guide](src/lib/README.md).
+## Run from source
+
+Works on Windows, and should build on macOS and Linux too (not tested there yet). You need
+[Git](https://git-scm.com), [Node.js](https://nodejs.org) 20 or newer, [Rust](https://rustup.rs) and the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
+
+```bash
+git clone https://github.com/evangeloscool/Vibegraph.git
+cd Vibegraph
+npm ci
+npm run tauri dev
+```
+
+The first start compiles the Rust part and takes a few minutes. `npm run tauri build` makes an installer for the
+system you are on (in `src-tauri/target/release/bundle`). See [build instructions](BUILD.md) and the
+[code guide](src/lib/README.md).
 
 ## Demo video
 

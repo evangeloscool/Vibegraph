@@ -4,6 +4,15 @@ An early OpenUI build that turns a photo and an editing request into controls yo
 
 **Windows x64 · v0.1.0 Beta**
 
+**[⬇ Download the Windows installer](https://github.com/evangeloscool/Vibegraph/releases/latest)** ·
+**[▶ Watch the demo](VIDEO_LINK)**
+
+![Asking Vibegraph to make the door green: it selects the door and builds the controls for it](docs/screenshots/door-green.webp)
+
+| Ask in your own words | A panel made for each photo |
+| --- | --- |
+| ![The AI prompt bar under the photo](docs/screenshots/ask.png) | ![A portrait with the AI-made Portrait Polish panel](docs/screenshots/portrait-panel.webp) |
+
 ## What it does
 
 Edit photos with layers, masks, effects and editable text. Place a design on a door or poster by aligning its four corners, then adjust the lighting and texture to fit the surface.
@@ -38,6 +47,8 @@ system you are on (in `src-tauri/target/release/bundle`). See [build instruction
 [code guide](src/lib/README.md).
 
 ## Demo video
+
+▶ **[Watch the one-minute demo on YouTube](VIDEO_LINK)**
 
 Try the demo workflow with the included lake sample. Ask for three film looks, adjust one in the OpenUI sidebar, compare with the original and export a PNG.
 

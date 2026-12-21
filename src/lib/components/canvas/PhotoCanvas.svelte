@@ -561,7 +561,22 @@
     );
   }
 
-  function drawSource(ctx: CanvasRenderingContext2D, backdropOverride: string, includeLayers: boolean) {
+  /**
+   * Layers that repaint the photo itself (removals, AI fills, backdrops). Mask edits such as a recoloured
+   * door apply to them too; movable layers above them (grabbed objects, pasted pictures, shapes) do not.
+   */
+  function photoLayerCount(): number {
+    const i = studio.layers.findIndex((l) => !['inpaint', 'ai-edit', 'backdrop'].includes(l.kind) || l.groupId);
+    return i < 0 ? studio.layers.length : i;
+  }
+
+  /** The photo, its repairs, then `onPhoto` (mask edits), then the movable layers on top. */
+  function drawSource(
+    ctx: CanvasRenderingContext2D,
+    backdropOverride: string,
+    includeLayers: boolean,
+    onPhoto?: (ctx: CanvasRenderingContext2D) => void,
+  ) {
     ctx.clearRect(0, 0, STAGE_W, STAGE_H);
     if (!uploadedImgEl) return;
 
@@ -596,8 +611,14 @@
     const contentDrawRect = { x: fitted.dx, y: fitted.dy, w: fitted.dw, h: fitted.dh };
 
     if (studio.layers.length > 0) {
-      drawLayers(ctx, contentDrawRect);
-    } else if (aiImgEl && studio.aiLayer.visible && studio.aiLayer.opacity > 0) {
+      const split = photoLayerCount();
+      if (split > 0) drawLayers(ctx, contentDrawRect, studio.layers.slice(0, split));
+      onPhoto?.(ctx);
+      if (split < studio.layers.length) drawLayers(ctx, contentDrawRect, studio.layers.slice(split));
+      return;
+    }
+    onPhoto?.(ctx);
+    if (aiImgEl && studio.aiLayer.visible && studio.aiLayer.opacity > 0) {
       compositeStudioLayer(
         ctx,
         aiImgEl,
@@ -698,9 +719,10 @@
     if (!rawCtx || !baseCtx || !editedCtx || !mainCtx) return;
 
     drawSource(baseCtx, 'original', false);
-    drawSource(rawCtx, studio.backdropId, true);
-    applyPortraitBokeh(rawCtx, studio.portraitBokeh, studio.sceneObjects, getMaskLookup);
-    applyObjectLocalEdits(rawCtx, studio.sceneObjects, getMaskLookup);
+    drawSource(rawCtx, studio.backdropId, true, (c) => {
+      applyPortraitBokeh(c, studio.portraitBokeh, studio.sceneObjects, getMaskLookup);
+      applyObjectLocalEdits(c, studio.sceneObjects, getMaskLookup);
+    });
     applyToolStackPreview(rawCtx);
 
     const fit = computeFittedRect(uploadedImgEl.width, uploadedImgEl.height);
@@ -1273,9 +1295,20 @@
       }
 
       const fullRect = { x: 0, y: 0, w: fullW, h: fullH };
+      const onPhoto = () => {
+        applyPortraitBokeh(rctx, studio.portraitBokeh, studio.sceneObjects, getMaskLookup, studio.contentRect);
+        applyObjectLocalEdits(rctx, studio.sceneObjects, getMaskLookup, studio.contentRect);
+      };
       if (studio.layers.length > 0) {
-        drawLayers(rctx, fullRect);
-      } else if (aiImgEl && studio.aiLayer.visible && studio.aiLayer.opacity > 0) {
+        // same order as on screen: photo and repairs, mask edits, movable layers
+        const split = photoLayerCount();
+        if (split > 0) drawLayers(rctx, fullRect, studio.layers.slice(0, split));
+        onPhoto();
+        if (split < studio.layers.length) drawLayers(rctx, fullRect, studio.layers.slice(split));
+      } else {
+        onPhoto();
+      }
+      if (!studio.layers.length && aiImgEl && studio.aiLayer.visible && studio.aiLayer.opacity > 0) {
         compositeStudioLayer(
           rctx,
           aiImgEl,
@@ -1286,8 +1319,6 @@
         );
       }
 
-      applyPortraitBokeh(rctx, studio.portraitBokeh, studio.sceneObjects, getMaskLookup, studio.contentRect);
-      applyObjectLocalEdits(rctx, studio.sceneObjects, getMaskLookup, studio.contentRect);
       applyFilterStack(rctx, { x: 0, y: 0, w: fullW, h: fullH }, studio.filters, {
         scale: fullW / Math.max(1, studio.contentRect.w * STAGE_W),
         maskFor: toolMaskFor,

@@ -2,7 +2,7 @@
 
 An early OpenUI build that turns a photo and an editing request into controls you can adjust on the canvas. Built for Burn The Chat in the **Application** track.
 
-**Windows x64 � v0.1.0 Beta**
+**Windows x64 · v0.1.0 Beta**
 
 ## What it does
 

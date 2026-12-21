@@ -5,7 +5,7 @@ An early OpenUI build that turns a photo and an editing request into controls yo
 **Windows x64 · v0.1.0 Beta**
 
 **[⬇ Download the Windows installer](https://github.com/evangeloscool/Vibegraph/releases/latest)** ·
-**[▶ Watch the demo](VIDEO_LINK)**
+**[▶ Watch the demo](https://www.youtube.com/watch?v=dKed81dWNhg)**
 
 ![Asking Vibegraph to make the door green: it selects the door and builds the controls for it](docs/screenshots/door-green.webp)
 
@@ -48,7 +48,9 @@ system you are on (in `src-tauri/target/release/bundle`). See [build instruction
 
 ## Demo video
 
-▶ **[Watch the one-minute demo on YouTube](VIDEO_LINK)**
+[![Vibegraph demo video](https://img.youtube.com/vi/dKed81dWNhg/maxresdefault.jpg)](https://www.youtube.com/watch?v=dKed81dWNhg)
+
+▶ **[Watch the one-minute demo on YouTube](https://www.youtube.com/watch?v=dKed81dWNhg)**
 
 Try the demo workflow with the included lake sample. Ask for three film looks, adjust one in the OpenUI sidebar, compare with the original and export a PNG.
 

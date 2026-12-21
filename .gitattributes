@@ -1,0 +1,5 @@
+# What GitHub's language bar counts: the app itself, not its tooling.
+# The Windows setup wizard and the tests stay in the repository; they are only left out of the statistics.
+scripts/*.cs linguist-detectable=false
+tests/** linguist-documentation
+third-party/** linguist-vendored

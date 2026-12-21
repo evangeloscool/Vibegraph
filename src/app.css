@@ -1,0 +1,565 @@
+@import 'tailwindcss';
+
+:root {
+  --ps-bg-pasteboard: #111113;
+  --ps-bg-panel: #141416;
+  --ps-bg-chrome: #18181b;
+  --ps-bg-well: #101012;
+  --ps-bg-hover: #252529;
+  --ps-border: #28282d;
+  --ps-border-dark: #09090b;
+  --ps-text: #e8e8ec;
+  --ps-text-muted: #9898a0;
+  --ps-text-dim: #6c6c74;
+  --ps-accent: #2680eb;
+  --ps-accent-hover: #3b8ff5;
+  --ps-warm: #fff3b0;
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+    background-color: var(--ps-bg-pasteboard);
+    color: var(--ps-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 1.5px solid rgba(59, 143, 245, 0.7);
+    outline-offset: 1px;
+  }
+
+  /* Keep range sliders and AI prompt clean without chunky outlines */
+  input[type='range']:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+  }
+}
+
+/* Precision thin darkroom scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #323238 transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: #323238;
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #484852;
+}
+
+/* Sliders */
+input[type='range'].studio-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 999px;
+  background: #303036;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].studio-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #ededf0;
+  border: 1.5px solid #141416;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    transform 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+input[type='range'].studio-range:hover::-webkit-slider-thumb,
+input[type='range'].studio-range:focus-visible::-webkit-slider-thumb {
+  background: #ffffff;
+  border-color: var(--ps-accent);
+  box-shadow:
+    0 0 0 3px rgba(38, 128, 235, 0.22),
+    0 1px 3px rgba(0, 0, 0, 0.65);
+  transform: scale(1.12);
+}
+
+input[type='range'].studio-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #ededf0;
+  border: 1.5px solid #141416;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    transform 0.12s ease;
+}
+
+input[type='range'].studio-range:hover::-moz-range-thumb,
+input[type='range'].studio-range:focus-visible::-moz-range-thumb {
+  background: #ffffff;
+  border-color: var(--ps-accent);
+  transform: scale(1.12);
+}
+
+.canvas-checker {
+  background-image:
+    linear-gradient(45deg, #1d1d21 25%, transparent 25%), linear-gradient(-45deg, #1d1d21 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1d1d21 75%), linear-gradient(-45deg, transparent 75%, #1d1d21 75%);
+  background-size: 14px 14px;
+  background-position:
+    0 0,
+    0 7px,
+    7px -7px,
+    -7px 0;
+  background-color: #161619;
+}
+
+button:disabled,
+input:disabled,
+textarea:disabled,
+select:disabled {
+  cursor: not-allowed !important;
+}
+
+/* Halftone dot text reveal animation for AI text */
+@property --txt-halftone-dot-reveal-r {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.txt-halftone-dot-reveal {
+  display: inline;
+  line-height: inherit;
+}
+
+.txt-halftone-dot-reveal .ht-word {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.txt-halftone-dot-reveal .ht-ch {
+  display: inline-block;
+  -webkit-mask: radial-gradient(
+      circle,
+      #000 var(--txt-halftone-dot-reveal-r),
+      transparent calc(var(--txt-halftone-dot-reveal-r) + 0.5px)
+    )
+    0 0 / 0.2em 0.2em;
+  mask: radial-gradient(
+      circle,
+      #000 var(--txt-halftone-dot-reveal-r),
+      transparent calc(var(--txt-halftone-dot-reveal-r) + 0.5px)
+    )
+    0 0 / 0.2em 0.2em;
+  animation:
+    txt-halftone-dot-reveal-ink 1.15s cubic-bezier(0.25, 0.1, 0.25, 1) calc(var(--i) * var(--ht-stagger, 70ms)) both,
+    txt-halftone-dot-reveal-done 0s calc(1.15s + var(--i) * var(--ht-stagger, 70ms)) forwards;
+}
+
+@keyframes txt-halftone-dot-reveal-ink {
+  from {
+    --txt-halftone-dot-reveal-r: 0em;
+  }
+  to {
+    --txt-halftone-dot-reveal-r: 0.15em;
+  }
+}
+
+@keyframes txt-halftone-dot-reveal-done {
+  to {
+    -webkit-mask: none;
+    mask: none;
+  }
+}
+
+/* Section titles */
+.prism-text {
+  background: linear-gradient(92deg, #93c5fd 0%, #c4b5fd 28%, #f9a8d4 58%, #fde68a 86%, #86efac 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .txt-halftone-dot-reveal,
+  .txt-halftone-dot-reveal * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/*
+ * Generated controls print in through the same halftone dots as their titles. It runs when an
+ * element appears, so controls arrive one by one while the AI writes them, and in a quick
+ * cascade when a panel is ready at once. A holder of further items is left alone: its items print.
+ */
+@property --ou-dot {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 6px;
+}
+
+.ai-stream .ou-console-body > :not(.ou-items, :has(.ou-items)),
+.ai-stream .ou-items > :not(.ou-items, :has(.ou-items)) {
+  -webkit-mask: radial-gradient(circle, #000 var(--ou-dot), transparent calc(var(--ou-dot) + 0.7px)) 0 0 / 6px 6px;
+  mask: radial-gradient(circle, #000 var(--ou-dot), transparent calc(var(--ou-dot) + 0.7px)) 0 0 / 6px 6px;
+  animation:
+    ou-print 0.95s cubic-bezier(0.25, 0.1, 0.25, 1) calc(var(--ou-i, 0) * 85ms) both,
+    ou-printed 0s calc(0.95s + var(--ou-i, 0) * 85ms) forwards;
+}
+
+.ai-stream .ou-console-body > :has(.ou-items) {
+  animation: ou-rise 0.4s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: calc(var(--ou-i, 0) * 85ms);
+}
+
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(2) {
+  --ou-i: 1;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(3) {
+  --ou-i: 2;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(4) {
+  --ou-i: 3;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(5) {
+  --ou-i: 4;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(6) {
+  --ou-i: 5;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(7) {
+  --ou-i: 6;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(8) {
+  --ou-i: 7;
+}
+.ai-stream :is(.ou-console-body, .ou-items) > :nth-child(n + 9) {
+  --ou-i: 8;
+}
+
+@keyframes ou-print {
+  from {
+    --ou-dot: 0px;
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    --ou-dot: 4.6px;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Without the mask, so menus can open past the element's edge */
+@keyframes ou-printed {
+  to {
+    -webkit-mask: none;
+    mask: none;
+  }
+}
+
+@keyframes ou-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-stream .ou-console-body > *,
+  .ai-stream .ou-items > * {
+    -webkit-mask: none !important;
+    mask: none !important;
+    animation: none !important;
+  }
+}
+
+.editor-window {
+  border-radius: 0 !important;
+  background: var(--ps-bg-panel) !important;
+  border: 1px solid var(--ps-border) !important;
+  color: var(--ps-text);
+  box-shadow: 0 3px 12px #0005;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+.editor-window .window-grip {
+  cursor: move;
+  -webkit-app-region: no-drag;
+  user-select: none;
+  touch-action: none;
+  background: var(--ps-bg-chrome);
+  border-bottom: 1px solid var(--ps-border);
+  padding: 8px 12px;
+}
+.window-grip:is(h2),
+.window-grip :is(h2, h3) {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+  font-weight: 600;
+}
+.editor-window :is(button, input, select, textarea) {
+  border-radius: 0;
+}
+
+.editor-window .window-grip {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.editor-window .window-grip > button:last-child {
+  margin-left: auto;
+  cursor: pointer;
+}
+.editor-window .panel-title {
+  margin: -16px -16px 14px;
+  padding: 4px 10px;
+  background: #161619;
+  border-bottom: 1px solid #28282d;
+}
+.panel-title button {
+  width: 24px;
+  height: 24px;
+  color: #a6a6ae;
+  font-size: 16px;
+}
+.panel-title button:hover,
+.dimensions button:hover {
+  background: #292930;
+  color: white;
+}
+.size-window {
+  color: #bcbcc5;
+}
+.size-window :is(input:not([type='checkbox']), select) {
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  padding: 4px 7px;
+  background: #101012;
+  border: 1px solid #2c2c32;
+  color: #eeeef1;
+  font-size: 11px;
+  color-scheme: dark;
+}
+.size-window :is(input, select):focus {
+  outline: 1px solid #2680eb;
+  outline-offset: -1px;
+}
+.size-window input[type='checkbox'] {
+  accent-color: #2680eb;
+}
+.panel-tabs {
+  display: flex;
+  gap: 3px;
+  margin: -6px -16px 12px;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid #242429;
+}
+.panel-tabs button {
+  padding: 5px 10px;
+  color: #a0a0aa;
+}
+.panel-tabs [aria-selected='true'] {
+  background: #1a304a;
+  color: white;
+  font-weight: 600;
+}
+.panel-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+.panel-meta b {
+  font-weight: 500;
+  color: #e5e5ea;
+  font-variant-numeric: tabular-nums;
+}
+.panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  border-top: 1px solid #28282d;
+  margin: 14px -16px -16px;
+  padding: 10px 14px;
+}
+.panel-actions button {
+  min-width: 76px;
+  padding: 5px 12px;
+  font-size: 11px;
+}
+.panel-actions button:first-child {
+  background: #1e1e22;
+  border: 1px solid #323238;
+}
+.panel-actions button:hover:not(:disabled) {
+  filter: brightness(1.2);
+}
+
+.studio-dialog {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color-scheme: dark;
+}
+.studio-dialog .window-grip {
+  padding: 3px 10px 3px 14px;
+  min-height: 36px;
+}
+.studio-dialog .window-grip button {
+  color: #a7a7b0;
+  font-size: 16px;
+  width: 26px;
+  height: 26px;
+}
+.studio-dialog .window-grip button:hover {
+  background: #2b2b30;
+  color: white;
+}
+.studio-dialog footer {
+  border-top: 1px solid #28282d;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.studio-dialog footer button {
+  background: #202024;
+  border: 1px solid #333339;
+  min-width: 76px;
+  padding: 5px 12px;
+  color: #eee;
+  cursor: pointer;
+  transition:
+    background 0.16s,
+    transform 0.12s;
+}
+.studio-dialog footer button:hover {
+  background: #303037;
+}
+.studio-dialog footer button:active {
+  transform: scale(0.97);
+}
+.studio-dialog footer .primary {
+  background: #2680eb;
+  border-color: #2680eb;
+  color: white;
+  font-weight: 600;
+}
+.studio-dialog footer .primary:hover {
+  background: #388ff4;
+}
+.studio-dialog button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.studio-dialog input[type='checkbox'] {
+  accent-color: #2680eb;
+}
+
+/* Shared controls for the 288px tool column. */
+.tool-inspector {
+  font-size: 11.5px;
+  color: #d4d4de;
+  color-scheme: dark;
+  scrollbar-width: thin;
+}
+.tool-inspector .tool-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  line-height: 15px;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+  color: #c8c8d2;
+  text-transform: uppercase;
+}
+.tool-inspector .tool-heading span {
+  font:
+    10px ui-monospace,
+    monospace;
+  color: #9999a7;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.tool-inspector .tool-heading span:last-child {
+  margin-left: auto;
+}
+.tool-inspector .tool-heading button {
+  margin-left: auto;
+}
+.tool-inspector button {
+  transition:
+    background-color 0.16s,
+    border-color 0.16s,
+    color 0.16s,
+    transform 0.12s;
+}
+.tool-inspector button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.tool-inspector button:focus-visible {
+  outline: 1px solid #2680eb;
+  outline-offset: -1px;
+}
+.tool-inspector input[type='checkbox'] {
+  accent-color: #2680eb;
+}
+.tool-inspector :is(select, textarea, .field) {
+  background: #101012;
+  border: 1px solid #2c2c32;
+}
+.tool-inspector .slider {
+  display: block;
+}
+.tool-inspector .slider > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #c8c8d2;
+}
+.tool-inspector .slider b {
+  font:
+    10px ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  color: #e4e4ea;
+}
+.tool-inspector .slider b.set {
+  color: #91c5ff;
+}
+.tool-inspector .slider input {
+  display: block;
+  margin: 3px 0 5px;
+}

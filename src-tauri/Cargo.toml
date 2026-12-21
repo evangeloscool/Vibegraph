@@ -1,0 +1,37 @@
+[package]
+name = "vibegraph"
+version = "0.1.0"
+description = "Vibegraph — Minimalist OpenUI Photo Editing Studio"
+authors = ["Vibegraph"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "vibegraph_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
+base64 = "0.22"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+futures-util = "0.3"
+dotenvy = "0.15"
+rawler = "0.8.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rfd = "0.18.0"
+
+# Remembering AI keys, encrypted for this Windows account
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows-core = "0.62.2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+# Optimise dependencies (RAW decoding, image encoding) even in dev builds; our own code stays fast to compile.
+[profile.dev.package."*"]
+opt-level = 3

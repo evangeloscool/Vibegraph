@@ -1,0 +1,18 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+*.log
+src-tauri/target
+src-tauri/gen
+
+# local test files
+/outputs
+/work
+/chrome-test
+/qa-*
+/smoke.html
+/Vibegraph-QA.html
+/Open-Vibegraph-QA.cmd
+__pycache__

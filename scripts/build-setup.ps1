@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
-    $out = 'outputs\submission\Vibegraph-0.2.0-Beta'
+    $out = 'outputs\release\Vibegraph-0.2.0-Beta'
     New-Item -ItemType Directory -Force $out | Out-Null
     $package = Join-Path ([IO.Path]::GetTempPath()) ("Vibegraph-" + [guid]::NewGuid().ToString('N') + '.msi')
     $compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

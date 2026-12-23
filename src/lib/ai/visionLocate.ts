@@ -1,4 +1,3 @@
-import { parseSuggestions, steeringPrompt } from './steering';
 /**
  * Asks a vision model where something is ("jeans", "the left headlight") and gets back points or
  * outlines in photo coordinates. The exact mask is then made on this computer.
@@ -16,11 +15,12 @@ const POINT = {
 const POINTS = { type: 'ARRAY', items: POINT };
 
 export interface VisionLocateResult {
-  suggestions?: string[];
   panel?: boolean;
   method?: 'pen' | 'hybrid' | 'sam';
   holes?: Array<Array<{ x: number; y: number }>>;
   boundary?: Array<{ x: number; y: number }>;
+  /** One around each whole thing that was asked for: both windows are two boxes. */
+  boxes?: Array<{ x0: number; y0: number; x1: number; y1: number }>;
   label: string;
   grouped: boolean;
   points: Array<{ x: number; y: number }>;
@@ -33,23 +33,82 @@ const SYSTEM_PROMPT =
   '(2) Place "points" strictly INSIDE the interior of the target (away from borders/edges, up to 10 points). For multi-part regions like hair, clothing, jacket, car/van, or sky, set "grouped":true and spread 5-10 points across EVERY visible section (e.g. for hair: top, left side, right spikes, back; only for an ENTIRE vehicle body: hood, front door, middle side panel, rear quarter). For separate small items like petals or buttons, set "grouped":false and place 1 point dead-center on each instance. ' +
   '(3) For lettering and logos put negative points inside every visible opening (such as the counter of a Q, A or O). ALWAYS include 3-6 "negativePoints" placed clearly on adjacent or enclosed regions that must NOT be selected (e.g. when locating hair, place negative points on the forehead, face/cheek, eyes, ear, neck, and background; when locating a car/van body, place negative points on tires, wheels, windshield/windows, road, and background; when an exclusion target is named, place multiple negative points on it). ' +
   'For a single vehicle door or body panel, use grouped=true, 3-5 positive points spread across that panel only, including each separate painted section. Follow its visible seams. Put negative points just across adjoining seams and inside glass, trim strips, handles and mirrors. For a door exclude the fixed roof, pillars, fender, sill and neighboring panels. Include an extra "boundary" array of 6-16 clockwise {x,y} vertices tracing the outer shut line of that one panel. Set panel=true for a vehicle body panel only. Choose method from the visible geometry, in any language. Use "pen" for a single clear hard-edged silhouette such as a screen, sign, packaging or simple panel. Use "hybrid" for rigid geometry mixed with intricate edges, reflections or occlusions. Use "sam" for organic, hairy, soft, irregular or multiple subjects. For pen and hybrid give boundary as 3-40 ordered vertices on actual edges, with extra anchors on bends, no repeated closing point. Also return holes as an array of closed polygons (arrays of 3-12 {x,y} vertices) strictly inside the outline around excluded areas like panes and handles. Include a negative point in each hole. Never overlap holes. Trace edge-connected cutouts as notches in the outer path. For sam omit holes. ' +
-  '(4) If the target is not visible, return {"label":"","grouped":false,"points":[],"negativePoints":[]}.';
+  '(4) ALWAYS add "boxes": one tight {"x0","y0","x1","y1"} around each separate instance of the target (two windows = two boxes), covering the WHOLE thing with all its parts (a window with its frame and both shutters), also where something in front hides a part of it. ' +
+  '(5) If the target is not visible, return {"label":"","grouped":false,"points":[],"negativePoints":[],"boxes":[]}.';
 
-function parsePointList(rawPts: unknown, maxCount: number): Array<{ x: number; y: number }> {
-  if (!Array.isArray(rawPts)) return [];
-  const points: Array<{ x: number; y: number }> = [];
-  for (const p of rawPts) {
-    if (!p || typeof p !== 'object') continue;
-    const px = Number((p as { x?: unknown }).x);
-    const py = Number((p as { y?: unknown }).y);
-    if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-    const nx = px > 1 && px <= 100 ? px / 100 : px > 100 && px <= 1000 ? px / 1000 : px;
-    const ny = py > 1 && py <= 100 ? py / 100 : py > 100 && py <= 1000 ? py / 1000 : py;
-    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) continue;
-    points.push({
-      x: Math.max(0.01, Math.min(0.99, nx)),
-      y: Math.max(0.01, Math.min(0.99, ny)),
+/**
+ * For things that get a new colour. The app finds the paint in each box by itself, so nothing has to
+ * be traced: with several things that took models longer than the user wants to wait.
+ */
+const PAINT_PROMPT =
+  'You find things in a photo that will get a new colour. Return ONLY strict JSON with no markdown or prose: {"label":"1-3 word name","boxes":[{"x0":0.1,"y0":0.2,"x1":0.3,"y1":0.6}],"points":[{"x":0.2,"y":0.4}],"negativePoints":[{"x":0.25,"y":0.5}]}. ' +
+  'All coordinates are normalized 0.0 to 1.0 (0,0 = top-left). ' +
+  '(1) "boxes": one tight box around each separate thing that was asked for (both windows with shutters = two boxes, four shutters = four boxes), covering the WHOLE thing, also where something in front hides a part of it. ' +
+  '(2) "points": one or two in each box, in the middle of its painted or coloured material, away from edges, glass, handles, hard shadows and anything in front of it. At most 10. ' +
+  '(3) "negativePoints": 2-6 on what must keep its colour inside or right beside the boxes, such as glass, handles, flowers in front, and the wall. ' +
+  '(4) If the target is not visible, return {"label":"","boxes":[],"points":[],"negativePoints":[]}.';
+/** Where one part ends and the next begins is a seam in the same paint: only an outline tells. */
+const NEEDS_OUTLINE = /\b(door|panel|hood|fender|bonnet)s?\b/i;
+
+type Point = { x: number; y: number };
+type Box = { x0: number; y0: number; x1: number; y1: number };
+
+/**
+ * What a model counts to: 1, percent or thousandths. The same for a whole answer, so it is read from
+ * all of its numbers together: 50 alone could be the middle of the photo or its left edge.
+ */
+function countsTo(numbers: number[]): number {
+  const most = Math.max(0, ...numbers.filter(Number.isFinite));
+  return most <= 1.05 ? 1 : most <= 100 ? 100 : 1000;
+}
+
+const list = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : []);
+/** {x, y} or [x, y]. */
+const pointNumbers = (raw: unknown): number[] => {
+  const { x, y } = (raw ?? {}) as { x?: unknown; y?: unknown };
+  return Array.isArray(raw) ? raw.slice(0, 2).map(Number) : [Number(x), Number(y)];
+};
+const NAMES = [
+  ['x0', 'y0', 'x1', 'y1'],
+  ['xmin', 'ymin', 'xmax', 'ymax'],
+];
+/** {x0, y0, x1, y1} as asked, or four bare numbers, which some models give however they are asked. */
+function boxNumbers(raw: unknown): { at: number[]; named: boolean } | null {
+  const v = (raw ?? {}) as Record<string, unknown>;
+  const bare = Array.isArray(raw) ? raw : (v.box_2d ?? v.box);
+  if (Array.isArray(bare)) return bare.length === 4 ? { at: bare.map(Number), named: false } : null;
+  const names = NAMES.find((n) => n.every((k) => v[k] !== undefined));
+  return names ? { at: names.map((k) => Number(v[k])), named: true } : null;
+}
+
+const inBox = (p: Point, b: Box) => p.x > b.x0 && p.x < b.x1 && p.y > b.y0 && p.y < b.y1;
+
+function parseBoxes(raw: unknown, points: Point[]): Box[] {
+  const found = list(raw)
+    .slice(0, 12)
+    .map(boxNumbers)
+    .filter((b) => b !== null)
+    .filter((b) => b.at.every((n) => Number.isFinite(n) && n >= 0));
+  const k = countsTo(found.flatMap((b) => b.at));
+  const read = (yFirst: boolean) =>
+    found.flatMap(({ at, named }) => {
+      const [a, b, c, d] = at.map((n) => Math.min(1, n / k));
+      const [x0, y0, x1, y1] = yFirst && !named ? [b, a, d, c] : [a, b, c, d];
+      return x1 - x0 > 0.004 && y1 - y0 > 0.004 ? [{ x0, y0, x1, y1 }] : [];
     });
+  // Bare numbers come with either side first. The right way round is where the points are in the boxes
+  const [xFirst, yFirst] = [read(false), read(true)];
+  const hits = (boxes: Box[]) => points.filter((p) => boxes.some((b) => inBox(p, b))).length;
+  const better = hits(yFirst) - hits(xFirst);
+  return better > 0 || (better === 0 && k === 1000) ? yFirst : xFirst;
+}
+
+function parsePointList(raw: unknown, maxCount: number, k: number): Point[] {
+  const points: Point[] = [];
+  for (const p of list(raw)) {
+    const [x, y] = pointNumbers(p).map((n) => n / k);
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) continue;
+    points.push({ x: Math.max(0.01, Math.min(0.99, x)), y: Math.max(0.01, Math.min(0.99, y)) });
     if (points.length >= maxCount) break;
   }
   return points;
@@ -75,26 +134,29 @@ function parseLocateJson(raw: string, target: string): VisionLocateResult | null
     const parsed = JSON.parse(repairVisionJson(match[0])) as {
       label?: unknown;
       grouped?: unknown;
-      suggestions?: unknown;
       panel?: unknown;
       method?: unknown;
       holes?: unknown;
       boundary?: unknown;
+      boxes?: unknown;
       points?: unknown;
       negativePoints?: unknown;
     };
     const label = typeof parsed.label === 'string' ? parsed.label.trim().slice(0, 32) : '';
     const grouped = Boolean(parsed.grouped);
-    const points = parsePointList(parsed.points, 10);
-    const negativePoints = parsePointList(parsed.negativePoints, 8);
-    const outline = parsePointList(parsed.boundary, 40);
+    const holeLists = list(parsed.holes).slice(0, 8);
+    const k = countsTo(
+      [parsed.points, parsed.negativePoints, parsed.boundary, ...holeLists].flatMap(list).flatMap(pointNumbers),
+    );
+    const points = parsePointList(parsed.points, 10, k);
+    const negativePoints = parsePointList(parsed.negativePoints, 8, k);
+    const outline = parsePointList(parsed.boundary, 40, k);
     const boundary = outline.length >= 3 ? outline : undefined;
     const method = parsed.method === 'pen' || parsed.method === 'hybrid' ? parsed.method : 'sam';
-    const holes = Array.isArray(parsed.holes) ? parsed.holes.slice(0, 8).map((h) => parsePointList(h, 20)) : [];
+    const holes = holeLists.map((h) => parsePointList(h, 20, k));
     return points.length > 0
       ? {
           label,
-          suggestions: parseSuggestions(parsed.suggestions),
           method,
           holes,
           panel: parsed.panel === true,
@@ -102,6 +164,7 @@ function parseLocateJson(raw: string, target: string): VisionLocateResult | null
           points,
           negativePoints,
           boundary,
+          boxes: parseBoxes(parsed.boxes, points),
         }
       : null;
   } catch {
@@ -112,8 +175,8 @@ function parseLocateJson(raw: string, target: string): VisionLocateResult | null
 export async function locateTargetWithVision(
   targetDescription: string,
   excludeDescription?: string | null,
-  editGoal?: string,
   preferred?: string,
+  paint = false,
 ): Promise<VisionLocateResult | null> {
   if (!studio.hasImage || (!studio.hasGeminiConfigured && !studio.hasLlmConfigured)) return null;
 
@@ -140,7 +203,7 @@ export async function locateTargetWithVision(
   }
   preview ||= studio.getCanvasDataUrl?.('image/jpeg', 0.9, 1) ?? '';
   if (!preview) return null;
-  const first = await requestLocation(targetDescription, excludeDescription, preview, editGoal, preferred);
+  const first = await requestLocation(targetDescription, excludeDescription, preview, preferred, paint);
   if (!first || source !== studio.uploadedImageUrl) return null;
   // The target may be "front door with the window and trim excluded".
   // A mention of glass in an exclusion must not send a door to generic EdgeTAM.
@@ -192,17 +255,36 @@ const LOCATION_SCHEMA = {
     points: POINTS,
     negativePoints: POINTS,
     boundary: POINTS,
+    boxes: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: { x0: { type: 'NUMBER' }, y0: { type: 'NUMBER' }, x1: { type: 'NUMBER' }, y1: { type: 'NUMBER' } },
+        required: ['x0', 'y0', 'x1', 'y1'],
+      },
+    },
     holes: { type: 'ARRAY', items: POINTS },
   },
-  required: ['label', 'grouped', 'points', 'negativePoints'],
+  required: ['label', 'grouped', 'points', 'negativePoints', 'boxes'],
+};
+
+const PAINT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    label: LOCATION_SCHEMA.properties.label,
+    boxes: LOCATION_SCHEMA.properties.boxes,
+    points: POINTS,
+    negativePoints: POINTS,
+  },
+  required: ['label', 'boxes', 'points', 'negativePoints'],
 };
 
 export async function requestLocation(
   targetDescription: string,
   excludeDescription: string | null | undefined,
   imageDataUrl: string,
-  editGoal?: string,
   preferred?: string,
+  paint = false,
 ): Promise<VisionLocateResult | null> {
   const excludeClause = excludeDescription
     ? ` Explicitly EXCLUDE "${excludeDescription}" by placing multiple negativePoints on it.`
@@ -213,21 +295,25 @@ export async function requestLocation(
       ? 'Use normalized coordinates relative to this image. Trace the visible seam clockwise in boundary. For a vehicle door, put separate positive points on the left and right thirds of the painted metal below the window. Include paint near the handle and the strip of painted metal below any molding when visible. Skip hardware. Do not cluster points at the center. Never put positive points on roof, fixed pillars, moldings, wheel arches or adjacent panels. Place separate negative points deep inside each visible glass pane and in the middle of any protective trim strip, then on adjacent panels. Keep all clicks clear of reflections and seams. Follow the visible physical seams for the boundary, including the front edge near the wheel arch.'
       : '',
     preferred ? 'Preferred method: ' + preferred + '. Supply its geometry if appropriate.' : '',
-    'Return JSON with label, grouped, method, panel, points, negativePoints and for pen, hybrid or panel, boundary and holes. Each coordinate is an object with x and y.',
+    'Return JSON with label, grouped, method, panel, points, negativePoints, boxes and for pen, hybrid or panel, boundary and holes. Each coordinate is an object with x and y.',
   ].join(' ');
 
-  try {
+  const boxesDo = paint && !preferred && !NEEDS_OUTLINE.test(targetDescription);
+  const ask = async () => {
     const answer = await askVision({
-      system: editGoal
-        ? `${SYSTEM_PROMPT} Extend the JSON object with one extra field. ${steeringPrompt}`
-        : SYSTEM_PROMPT,
-      user: editGoal ? `${userPrompt} Edit context for suggestions only: ${editGoal}` : userPrompt,
+      system: boxesDo ? PAINT_PROMPT : SYSTEM_PROMPT,
+      user: boxesDo ? `Find: ${targetDescription}.${excludeClause}` : userPrompt,
       imageDataUrl,
-      schema: LOCATION_SCHEMA,
+      schema: boxesDo ? PAINT_SCHEMA : LOCATION_SCHEMA,
       maxTokens: 3072,
       isLocator: true,
     });
     return answer ? parseLocateJson(answer, targetDescription) : null;
+  };
+  try {
+    const found = await ask();
+    // Without the boxes a colour change has little to go by, and asking again takes a moment
+    return boxesDo && found && !found.boxes?.length ? ((await ask().catch(() => null)) ?? found) : found;
   } catch {
     return null;
   }
@@ -251,27 +337,13 @@ function parsePolygonJson(raw: string): VisionPolygonResult | null {
   try {
     const parsed = JSON.parse(repairVisionJson(match[0])) as { label?: unknown; polygon?: unknown };
     const label = typeof parsed.label === 'string' ? parsed.label.trim().slice(0, 32) : '';
-    const rawPoly = Array.isArray(parsed.polygon) ? parsed.polygon : [];
-    const polygon: Array<[number, number]> = [];
-    for (const pt of rawPoly) {
-      let px: number;
-      let py: number;
-      if (Array.isArray(pt) && pt.length >= 2) {
-        px = Number(pt[0]);
-        py = Number(pt[1]);
-      } else if (pt && typeof pt === 'object') {
-        px = Number((pt as { x?: unknown }).x);
-        py = Number((pt as { y?: unknown }).y);
-      } else {
-        continue;
-      }
-      if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-      const nx = px > 1 && px <= 100 ? px / 100 : px > 100 && px <= 1000 ? px / 1000 : px;
-      const ny = py > 1 && py <= 100 ? py / 100 : py > 100 && py <= 1000 ? py / 1000 : py;
-      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) continue;
-      polygon.push([Math.max(0.005, Math.min(0.995, nx)), Math.max(0.005, Math.min(0.995, ny))]);
-      if (polygon.length >= 36) break;
-    }
+    const at = list(parsed.polygon).map(pointNumbers);
+    const k = countsTo(at.flat());
+    const polygon = at
+      .map((p) => p.map((n) => n / k))
+      .filter(([x, y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1)
+      .slice(0, 36)
+      .map(([x, y]): [number, number] => [Math.max(0.005, Math.min(0.995, x)), Math.max(0.005, Math.min(0.995, y))]);
     return polygon.length >= 3 ? { label, polygon } : null;
   } catch {
     return null;
@@ -333,8 +405,9 @@ function parseMaskCheckJson(raw: string): VisionMaskCheckResult | null {
     if (typeof parsed.ok !== 'boolean') return null;
     const ok = parsed.ok;
     const issue = typeof parsed.issue === 'string' ? parsed.issue.trim().slice(0, 64) : '';
-    const addPoints = parsePointList(parsed.addPoints, 6);
-    const removePoints = parsePointList(parsed.removePoints, 6);
+    const k = countsTo([parsed.addPoints, parsed.removePoints].flatMap(list).flatMap(pointNumbers));
+    const addPoints = parsePointList(parsed.addPoints, 6, k);
+    const removePoints = parsePointList(parsed.removePoints, 6, k);
     return {
       ok,
       issue,
@@ -521,8 +594,9 @@ export async function reviewCompletedEditWithVision(
         addPoints?: unknown;
         removePoints?: unknown;
       };
-      const addPoints = parsePointList(p.addPoints, 5);
-      const removePoints = parsePointList(p.removePoints, 5);
+      const k = countsTo([p.addPoints, p.removePoints].flatMap(list).flatMap(pointNumbers));
+      const addPoints = parsePointList(p.addPoints, 5, k);
+      const removePoints = parsePointList(p.removePoints, 5, k);
       const looksGood = Boolean(p.looksGood) || (addPoints.length === 0 && removePoints.length === 0);
       const verdict = typeof p.verdict === 'string' ? p.verdict.trim().slice(0, 64) : '';
       return { looksGood, verdict, addPoints, removePoints };

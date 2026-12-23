@@ -28,7 +28,7 @@
   import { onMount, tick } from 'svelte';
   import {
     executeModelPass,
-    executeSuggestionCard,
+    runIdea,
     handleUserIntent,
     hydrateEnvironment,
     isTauriRuntime,
@@ -45,6 +45,7 @@
     saveProjectToDisk,
   } from './lib/io/projectFile';
   import { defaultTransform, studio, type ActiveTool } from './lib/studio.svelte';
+  import { MAX_ZOOM } from './lib/render/sharpSize';
   import { RAW_ACCEPT, canDecodeRaw, isRawFile } from './lib/io/rawImport';
   import GrabBar from './lib/components/canvas/GrabBar.svelte';
   import { useMagicGrab } from './lib/grab/grabTool';
@@ -65,6 +66,10 @@
   } from './lib/batch/filmstrip.svelte';
   import DocumentTabs from './lib/components/shell/DocumentTabs.svelte';
   import { resolveKey, shortcutLetter } from './lib/shortcuts';
+  import RecoveryDialog from './lib/components/dialogs/RecoveryDialog.svelte';
+  import UnsavedDialog from './lib/components/dialogs/UnsavedDialog.svelte';
+  import { startAutosave } from './lib/io/autosave.svelte';
+  import { guardClosing } from './lib/io/closeApp.svelte';
   import AppMenu from './lib/components/shell/AppMenu.svelte';
   import ToolRail from './lib/components/shell/ToolRail.svelte';
   import NewDocumentDialog from './lib/components/dialogs/NewDocumentDialog.svelte';
@@ -184,10 +189,12 @@
         void win.onResized(async () => (windowMaximized = await win.isMaximized()));
       });
     }
+    void guardClosing();
+    void startAutosave();
     studio.runModelAction = executeModelPass;
     studio.refreshSelectionPanel = refreshSelectionPanel;
     studio.selectObjectAndStreamUI = selectObjectAndStreamUI;
-    studio.runSuggestionCard = executeSuggestionCard;
+    studio.runIdea = runIdea;
     studio.runDirectEdit = handleUserIntent;
     studio.openTool = async (tool, target) => {
       await openToolConsole(tool, target);
@@ -975,6 +982,8 @@
     <!-- Center Document Tabs + Pasteboard + Floating Zero-Chat OpenUI Trigger Bar -->
     <section class="flex-1 min-w-0 min-h-0 flex flex-col bg-[#111113] relative">
       <DocumentTabs />
+      <UnsavedDialog />
+      <RecoveryDialog />
 
       {#if filmstrip.items.length || studio.hasImage}
         <Filmstrip />
@@ -1664,7 +1673,7 @@
         </button>
         <button
           type="button"
-          onclick={() => (studio.zoom = Math.min(4, Number((studio.zoom + 0.25).toFixed(2))))}
+          onclick={() => (studio.zoom = Math.min(MAX_ZOOM, Number((studio.zoom + 0.25).toFixed(2))))}
           class="rounded-none px-1 transition-colors hover:bg-[#242429] hover:text-white cursor-pointer"
         >
           +
@@ -1760,7 +1769,8 @@
         type="button"
         onclick={() => (studio.settingsOpen = true)}
         title="Object selection runs on this device. Click for settings."
-        class="max-w-[18vw] truncate font-mono text-[10px] transition-colors cursor-pointer {studio.samStatus === 'ready'
+        class="max-w-[18vw] truncate font-mono text-[10px] transition-colors cursor-pointer {studio.samStatus ===
+        'ready'
           ? 'text-emerald-400/90 hover:text-emerald-300'
           : studio.samStatus === 'loading' || studio.samStatus === 'encoding'
             ? 'text-amber-300'

@@ -293,14 +293,23 @@ function fromB64(s: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 export type SavedField = { cols: number; rows: number; dx: string; dy: string };
-export const encodeField = (f: LiquifyField | null | undefined): SavedField | null =>
-  f ? { cols: f.cols, rows: f.rows, dx: toB64(f.dx), dy: toB64(f.dy) } : null;
+/** Fields never change in place and undo steps share them, so each is encoded once. */
+const encoded = new WeakMap<Float32Array, SavedField>();
+export function encodeField(f: LiquifyField | null | undefined): SavedField | null {
+  if (!f) return null;
+  let s = encoded.get(f.dx);
+  if (!s) encoded.set(f.dx, (s = { cols: f.cols, rows: f.rows, dx: toB64(f.dx), dy: toB64(f.dy) }));
+  return s;
+}
+/** Older files kept the undo steps' fields as plain number lists: { "0": 0.1, "1": … }. */
+const numbers = (v: unknown) =>
+  typeof v === 'string' ? fromB64(v) : Float32Array.from(Object.values((v ?? {}) as Record<string, number>));
 export function decodeField(s: unknown): LiquifyField | null {
   const o = s as SavedField | null;
-  if (!o || typeof o.dx !== 'string' || typeof o.dy !== 'string') return null;
+  if (!o) return null;
   try {
-    const dx = fromB64(o.dx),
-      dy = fromB64(o.dy);
+    const dx = numbers(o.dx),
+      dy = numbers(o.dy);
     if (dx.length !== o.cols * o.rows || dy.length !== dx.length) return null;
     return { cols: o.cols, rows: o.rows, dx, dy };
   } catch {

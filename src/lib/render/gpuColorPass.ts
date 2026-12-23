@@ -203,8 +203,8 @@ interface GpuState {
   src: WebGLTexture;
   curves: WebGLTexture;
   hsl: WebGLTexture;
-  hiTex: WebGLTexture;
-  hiKey: string | null;
+  /** 16-bit sources at the sizes used last: the quick preview's and the sharp picture's. Newest first. */
+  hi: { tex: WebGLTexture; key: string }[];
   norm16: boolean;
   floatTarget: boolean;
   fbo: WebGLFramebuffer | null;
@@ -268,8 +268,10 @@ function init(): GpuState | null {
       src: makeTexture(gl, gl.NEAREST),
       curves: makeTexture(gl, gl.NEAREST),
       hsl: makeTexture(gl, gl.NEAREST),
-      hiTex: makeTexture(gl, gl.LINEAR),
-      hiKey: null,
+      hi: [
+        { tex: makeTexture(gl, gl.LINEAR), key: '' },
+        { tex: makeTexture(gl, gl.LINEAR), key: '' },
+      ],
       norm16: !!gl.getExtension('EXT_texture_norm16'),
       floatTarget: !!gl.getExtension('EXT_color_buffer_float'),
       fbo: null,
@@ -386,14 +388,17 @@ export function gpuColorPass(ctx: CanvasRenderingContext2D, p: ColorPassParams):
 
     // 16-bit source: needs EXT_texture_norm16 (desktop Chromium / WebView2); otherwise 8-bit only
     const hi = p.hi && s.norm16 ? p.hi : undefined;
-    if (hi && s.hiKey !== hi.key) {
-      const RGB16_EXT = 0x8054;
+    if (hi && s.hi[0].key !== hi.key) s.hi.reverse();
+    if (hi) {
       gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_2D, s.hiTex);
+      gl.bindTexture(gl.TEXTURE_2D, s.hi[0].tex);
+    }
+    if (hi && s.hi[0].key !== hi.key) {
+      const RGB16_EXT = 0x8054;
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
       gl.texImage2D(gl.TEXTURE_2D, 0, RGB16_EXT, hi.width, hi.height, 0, gl.RGB, gl.UNSIGNED_SHORT, hi.data);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      s.hiKey = hi.key;
+      s.hi[0].key = hi.key;
     }
     gl.uniform1i(u(s, 'useHi'), hi ? 1 : 0);
     if (hi) {

@@ -106,16 +106,17 @@ function meanColor(m: Uint8Array, px: Uint8ClampedArray) {
 
 /**
  * Share of the mask whose colour also occurs around the photo's border. Walls, floors and skies
- * reach the border, so they score high; subjects score low.
+ * reach the border, so they score high; subjects score low. `upperOnly` leaves the lower half of the border out.
  */
-function borderLikeShare(m: Uint8Array, px: Uint8ClampedArray, w: number, h: number): number {
+function borderLikeShare(m: Uint8Array, px: Uint8ClampedArray, w: number, h: number, upperOnly = false): number {
   const ring: number[] = [];
   const bw = Math.max(2, Math.round(w * 0.03));
   const bh = Math.max(2, Math.round(h * 0.03));
   const stepR = Math.max(1, Math.round((w + h) / 160));
   for (let x = 0; x < w; x += stepR)
-    for (const y of [Math.floor(bh / 2), h - 1 - Math.floor(bh / 2)]) ring.push(y * w + x);
-  for (let y = 0; y < h; y += stepR)
+    for (const y of upperOnly ? [Math.floor(bh / 2)] : [Math.floor(bh / 2), h - 1 - Math.floor(bh / 2)])
+      ring.push(y * w + x);
+  for (let y = 0; y < (upperOnly ? h / 2 : h); y += stepR)
     for (const x of [Math.floor(bw / 2), w - 1 - Math.floor(bw / 2)]) ring.push(y * w + x);
   const samples = ring.map((k) => [px[k * 4], px[k * 4 + 1], px[k * 4 + 2]]);
   let n = 0;
@@ -243,7 +244,30 @@ async function findSubject(w: number, h: number): Promise<Uint8Array | null> {
     if (!bestWhole || st.area > bestWhole.area) bestWhole = { mask, area: st.area };
   }
   if (bestWhole) for (let k = 0; k < out.length; k++) if (bestWhole.mask[k]) out[k] = 1;
-  return out;
+  return (await cutOffByFrame(out, px, w, h)) ?? out;
+}
+
+/** How sure the model must be that a subject goes on past the bottom of the photo. */
+const CUT_OFF_SURE = 0.85;
+
+/**
+ * A portrait's shoulders reach the bottom and often both sides, which above looks like a background. A box from
+ * the top of what was found down to the bottom of the photo finds the whole person.
+ */
+async function cutOffByFrame(part: Uint8Array, px: Uint8ClampedArray, w: number, h: number) {
+  const partSize = part.reduce((n, v) => n + v, 0);
+  const top = Math.floor(part.indexOf(1) / w) / h;
+  let best: { mask: Uint8Array; iou: number } | null = null;
+  for (const c of await prompt([], { x0: 0, y0: Math.max(0, top - 0.02), x1: 1, y1: 1 })) {
+    if (c.iou < CUT_OFF_SURE || c.iou <= (best?.iou ?? 0)) continue;
+    const mask = paint(c, w, h);
+    const s = stats(mask, w, h);
+    if (s.touchesTop || s.area > 0.8 || borderLikeShare(mask, px, w, h, true) > 0.35) continue;
+    let kept = 0;
+    for (let k = 0; k < mask.length; k++) if (part[k] && mask[k]) kept++;
+    if (kept >= partSize * 0.9) best = { mask, iou: c.iou };
+  }
+  return best?.mask;
 }
 
 async function findSky(w: number, h: number): Promise<Uint8Array | null> {

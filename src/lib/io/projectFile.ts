@@ -1,3 +1,4 @@
+import { projectBlob, readProject } from './projectPack';
 import { saveFile } from './saveFile';
 import { filmstrip, item, docSig } from '../batch/filmstrip.svelte';
 import { readPhotoMeta, rememberPhotoMeta } from '../lens/exif';
@@ -48,7 +49,8 @@ import {
 
 export interface VibegraphProjectFile {
   app: 'vibegraph';
-  version: 1;
+  /** 2: pictures are stored once (projectPack.ts). */
+  version: 2;
   savedAt: string;
   documentName: string;
   sourceImageDataUrl: string;
@@ -132,8 +134,6 @@ async function openPsd(file: File, opts: { quiet?: boolean; silent?: boolean }):
     opts,
   );
   studio.documentName = file.name;
-  // show the document exactly as it was made (no default vignette)
-  studio.adjustments = { ...studio.adjustments, vignette: 0 };
   studio.layers = imp.layers;
   studio.textLayers = imp.texts;
   const topLayer = [...imp.layers].reverse().find((l) => l.kind !== 'group');
@@ -232,6 +232,7 @@ export async function openImageFile(
 
   studio.imageDimensions = dims;
   studio.contentRect = fitted.norm;
+  studio.histogram = null; // of the photo before
   studio.documentName = file.name;
   studio.uploadedImageUrl = dataUrl;
   studio.sceneObjects = [];
@@ -240,8 +241,8 @@ export async function openImageFile(
   studio.pushSnapshot('Open Photo');
 
   if (!opts.silent) {
-    if (opts.quiet) await showDocumentPanel([], true);
-    else void showDocumentPanel([], false).catch(() => studio.showToast('Could not load suggestions', 'info', 2000));
+    if (opts.quiet) await showDocumentPanel(true);
+    else void showDocumentPanel().catch(() => studio.showToast('Could not load suggestions', 'info', 2000));
   }
   if (!opts.quiet) studio.showToast(`Opened ${file.name} — click any part to mask it`, 'success', 2600);
 }
@@ -261,34 +262,29 @@ export function closeActiveDocument(): void {
   studio.resetAll();
   studio.aiTurns = [];
   studio.aiTurnId = null;
-  void streamProgram(buildWholeSceneConsole([], false, studio.hasLlmConfigured), 8);
+  void streamProgram(buildWholeSceneConsole(false, studio.hasLlmConfigured), 8);
 }
 
 /**
  * Sidebar panel for a freshly opened document. Quiet (filmstrip switching): the built-in panel
  * only, so stepping through hundreds of photos never calls the AI.
  */
-async function showDocumentPanel(objects: SceneObject[], quiet = false) {
+async function showDocumentPanel(quiet = false) {
   const source = studio.uploadedImageUrl;
   const run = studio.openuiRunId;
   await new Promise((r) => setTimeout(r, quiet ? 0 : 350));
+  // Without the AI, the ideas come from the photo's histogram
+  for (let i = 0; i < 20 && !studio.histogram; i++) await new Promise((r) => setTimeout(r, 50));
   if (source !== studio.uploadedImageUrl || run !== studio.openuiRunId) return;
   if (!quiet && studio.selectObjectAndStreamUI) await studio.selectObjectAndStreamUI(null);
-  else await streamProgram(buildWholeSceneConsole(objects, true, studio.hasGeminiConfigured), quiet ? 0 : 10);
-}
-
-function serializeProject(): string {
-  if (!studio.uploadedImageUrl) {
-    throw new Error('No photo is open to save');
-  }
-  return JSON.stringify(snapshotProject(true));
+  else await streamProgram(buildWholeSceneConsole(true, studio.hasGeminiConfigured), quiet ? 0 : 10);
 }
 
 /** The open document's full state. Without the source image when `includeSource` is false. */
 export function snapshotProject(includeSource = true): VibegraphProjectFile {
   const project: VibegraphProjectFile = {
     app: 'vibegraph',
-    version: 1,
+    version: 2,
     savedAt: new Date().toISOString(),
     documentName: studio.documentName ?? 'Untitled.png',
     sourceImageDataUrl: includeSource ? (studio.uploadedImageUrl ?? '') : '',
@@ -322,6 +318,7 @@ export function snapshotProject(includeSource = true): VibegraphProjectFile {
       aiLayer: { ...s.aiLayer },
       sceneObjects: cloneSceneObjects(s.sceneObjects),
       filters: cloneFilters(s.filters ?? []),
+      liquify: encodeField(s.liquify) as unknown as LiquifyField | null,
     })),
     activeHistoryIndex: studio.activeHistoryIndex,
     localAdjustments: cloneLocalAdjustments(studio.localAdjustments),
@@ -358,16 +355,18 @@ export async function saveProjectToDisk(saveAs = false): Promise<boolean> {
     return false;
   }
   if (!studio.uploadedImageUrl || savingProject || filmstrip.switching) return false;
+  studio.endHistoryPreview(); // save the photo as it is, not the old step on show
   const tab = item(filmstrip.activeId);
   const signature = docSig();
+  const pasted = tab?.pasted;
   savingProject = true;
   try {
     const base = (studio.documentName ?? '').replace(/\.[a-z0-9]+$/i, '').trim() || 'Untitled';
-    const blob = new Blob([serializeProject()], { type: 'application/json' });
-    const saved = await saveFile(base + '.vibegraph', blob, tab, saveAs);
+    const saved = await saveFile(base + '.vibegraph', projectBlob(snapshotProject()), tab, saveAs);
     if (!saved) return false;
     if (tab) {
       tab.savedSig = signature;
+      if (tab.pasted === pasted) tab.pasted = 0;
       tab.name = saved;
       if (filmstrip.activeId === tab.id) studio.documentName = saved;
     }
@@ -381,18 +380,22 @@ export async function saveProjectToDisk(saveAs = false): Promise<boolean> {
   }
 }
 
+export type OpenedProject = Partial<VibegraphProjectFile> & { sourceImageDataUrl: string };
+
+export async function readProjectFile(file: File): Promise<OpenedProject> {
+  const parsed = await readProject<OpenedProject>(file);
+  if (
+    ((parsed?.app as string) !== 'vibegraph' && (parsed?.app as string) !== 'vibergraph') ||
+    typeof parsed.sourceImageDataUrl !== 'string'
+  )
+    throw new Error('Invalid .vibegraph project file');
+  return parsed;
+}
+
 export async function loadProjectFromFile(file: File): Promise<void> {
   clearHiBitSource(); // a new document never inherits the previous photo's 16-bit pixels
   try {
-    const raw = await file.text();
-    const parsed = JSON.parse(raw) as Partial<VibegraphProjectFile>;
-    if (
-      ((parsed?.app as string) !== 'vibegraph' && (parsed?.app as string) !== 'vibergraph') ||
-      typeof parsed.sourceImageDataUrl !== 'string'
-    ) {
-      throw new Error('Invalid .vibegraph project file');
-    }
-    await restoreProject({ ...parsed, sourceImageDataUrl: parsed.sourceImageDataUrl }, { fallbackName: file.name });
+    await restoreProject(await readProjectFile(file), { fallbackName: file.name });
     studio.showToast(`Opened project ${studio.documentName}`, 'success', 2200);
   } catch (err) {
     studio.showToast(`Failed opening project: ${err instanceof Error ? err.message : String(err)}`, 'error', 3200);
@@ -404,7 +407,7 @@ export async function loadProjectFromFile(file: File): Promise<void> {
  * (the filmstrip fills it in from the photo file it re-opened).
  */
 export async function restoreProject(
-  parsed: Partial<VibegraphProjectFile> & { sourceImageDataUrl: string },
+  parsed: OpenedProject,
   opts: { fallbackName?: string; quiet?: boolean; silent?: boolean } = {},
 ): Promise<void> {
   {
@@ -462,12 +465,21 @@ export async function restoreProject(
 
     studio.sceneObjects = restoredObjects;
     studio.maskVersion += 1;
-    studio.history = (Array.isArray(parsed.history) ? parsed.history : []).map((h) =>
-      h.base?.url === '@source' ? { ...h, base: { ...h.base, url: parsed.sourceImageDataUrl } } : h,
-    );
+    // Steps with the same liquify share one field, as they did before saving
+    const fields = new Map<unknown, LiquifyField | null>();
+    const fieldOf = (saved: unknown) => {
+      const key = (saved as SavedField | null)?.dx;
+      if (!fields.has(key)) fields.set(key, decodeField(saved));
+      return fields.get(key)!;
+    };
+    studio.history = (Array.isArray(parsed.history) ? parsed.history : []).map((h) => ({
+      ...h,
+      liquify: fieldOf(h.liquify),
+      base: h.base?.url === '@source' ? { ...h.base, url: parsed.sourceImageDataUrl } : h.base,
+    }));
     studio.snapshots = (Array.isArray(parsed.snapshots) ? parsed.snapshots : []).map((sn) => ({
       ...sn,
-      liquify: decodeField(sn.liquify),
+      liquify: fieldOf(sn.liquify),
       base: sn.base?.url === '@source' ? { ...sn.base, url: parsed.sourceImageDataUrl } : sn.base,
     }));
     studio.liquify = decodeField(parsed.liquify);
@@ -497,6 +509,6 @@ export async function restoreProject(
 
     studio.selectedLayerIds = [];
     studio.snapLines = [];
-    if (!opts.silent) await showDocumentPanel(restoredObjects, opts.quiet);
+    if (!opts.silent) await showDocumentPanel(opts.quiet);
   }
 }

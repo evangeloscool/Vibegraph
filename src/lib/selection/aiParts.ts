@@ -240,12 +240,13 @@ export function unionCandidates(cands: EdgeTamMaskCandidate[]): EdgeTamMaskCandi
         const nx = x0 + ((x + 0.5) / width) * nw;
         const mx = Math.floor(((nx - c.nx) / c.nw) * c.width);
         if (mx < 0 || mx >= c.width) continue;
-        if (c.alpha[my * c.width + mx] > 127) alpha[y * width + x] = 255;
+        const v = c.alpha[my * c.width + mx];
+        if (v > alpha[y * width + x]) alpha[y * width + x] = v;
       }
     }
   }
   let pixelCount = 0;
-  for (let i = 0; i < alpha.length; i++) if (alpha[i]) pixelCount++;
+  for (let i = 0; i < alpha.length; i++) if (alpha[i] >= 128) pixelCount++;
   return {
     iou: Math.min(...cands.map((c) => c.iou)),
     pixelCount,

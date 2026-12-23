@@ -2,7 +2,7 @@
 
 An early OpenUI build that turns a photo and an editing request into controls you can adjust on the canvas. Built for Burn The Chat in the **Application** track.
 
-**Windows x64 · v0.1.0 Beta**
+**Windows x64 · v0.2.0 Beta**
 
 **[⬇ Download the Windows installer](https://github.com/evangeloscool/Vibegraph/releases/latest)** ·
 **[▶ Watch the demo](https://www.youtube.com/watch?v=dKed81dWNhg)**
@@ -23,7 +23,7 @@ The right sidebar renders interactive panels with [OpenUI for Svelte](https://ww
 
 ## Install and run
 
-1. Download `Vibegraph_0.1.0-beta_x64-setup.exe` from the GitHub release. The unsigned installer requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Download `Vibegraph_0.2.0-beta_x64-setup.exe` from the GitHub release. The unsigned installer requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. Close Vibegraph, run setup, choose your folder and shortcuts, then select **Install** or **Update**. Click **Finish** to launch.
 3. Open a sample photo or drop your own onto the canvas. Use **Edit > Preferences > AI** to choose a provider and add a key for AI-generated panels.
 

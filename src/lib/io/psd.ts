@@ -586,8 +586,8 @@ async function buildPsd(): Promise<{ buffer: ArrayBuffer; layers: number; look: 
 
   // the colour look, flattened, when there is one
   let look = false;
-  const final = studio.getNativeExportDataUrl?.({ noCrop: true });
-  const noText = studio.getNativeExportDataUrl?.({ noCrop: true, noText: true });
+  const final = await studio.exportImage?.({ noCrop: true });
+  const noText = await studio.exportImage?.({ noCrop: true, noText: true });
   if (noText?.dataUrl && noText.width === W && noText.height === H) {
     const looked = await urlToCanvas(noText.dataUrl);
     const plain = studio.renderPixelLayer?.(Math.max(W, H));

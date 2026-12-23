@@ -4,7 +4,7 @@
  * The editor's canvases are 8-bit, so heavy grading on them can band. When a photo has a
  * 16-bit source, the GPU colour pass (gpuColorPass.ts) reads the 16-bit pixel for every canvas
  * pixel that earlier steps left untouched, and grades that instead. `stageToSourceUv` gives the
- * mapping from canvas pixels back to the source, mirroring drawFittedImage + drawTransformedSource.
+ * mapping from canvas pixels back to the source, mirroring how the photo is drawn + drawTransformedSource.
  */
 import type { CropTransformState } from '../studio.svelte';
 
@@ -130,8 +130,12 @@ export function hiBitInput(
   H: number,
   rect: { x: number; y: number; w: number; h: number },
   transform: CropTransformState,
+  /** Where the canvas starts on the sheet, when it is only a part of it. */
+  at = { x: 0, y: 0 },
 ): HiBitInput | undefined {
   const r = hiBitAt(rect.w, rect.h);
   if (!r) return undefined;
-  return { ...r.img, key: r.key, map: stageToSourceUv(W, H, rect, transform) };
+  const map = stageToSourceUv(W, H, rect, transform);
+  for (const i of [0, 3]) map[i + 2] += map[i] * at.x + map[i + 1] * at.y;
+  return { ...r.img, key: r.key, map };
 }

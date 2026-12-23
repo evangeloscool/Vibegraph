@@ -45,13 +45,16 @@
   <div class="flex items-center justify-between gap-3 mb-1.5">
     <div class="flex items-center gap-1.5 min-w-0">
       <span class="h-1.5 w-1.5 rounded-full bg-[#2680eb] shrink-0"></span>
-      <span class="text-[11px] font-medium text-[#ececf4] truncate">{props.stepTitle}</span>
+      <span class="text-[11px] font-medium leading-snug text-[#ececf4] [overflow-wrap:anywhere]">
+        {props.stepTitle}
+      </span>
     </div>
     {#if isActive}
       <button
         type="button"
         onclick={cancel}
         title="Cancel (Esc)"
+        aria-label="Cancel"
         class="text-[11px] leading-none text-[#787886] hover:text-white px-1 py-0.5 rounded-none hover:bg-white/[0.06] cursor-pointer shrink-0"
       >
         ✕

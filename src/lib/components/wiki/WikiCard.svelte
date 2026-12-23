@@ -1,6 +1,6 @@
 <script lang="ts">
   /** One effect: its picture and name. */
-  import { lazyThumb, sampleFor, wikiThumbs, type WikiEntry } from '../../wiki';
+  import { lazyThumb, madeByAi, sampleFor, wikiThumbs, type WikiEntry } from '../../wiki';
 
   let {
     entry,
@@ -10,7 +10,7 @@
 
   let src = $derived(wikiThumbs.byId[entry.id]);
   let placeholder = $derived(wikiThumbs.base[sampleFor(entry.id)]);
-  let ai = $derived(!!(entry.noPreview || entry.illustration));
+  let ai = $derived(madeByAi(entry));
 </script>
 
 <button

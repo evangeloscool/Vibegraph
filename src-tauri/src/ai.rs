@@ -30,6 +30,8 @@ pub struct OpenUIStreamRequest {
     pub user_prompt: String,
     pub image_data_url: Option<String>,
     pub audit_image_data_url: Option<String>,
+    /// How closely the model looks at the first picture: "low" (default) or "high".
+    pub image_detail: Option<String>,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
@@ -139,7 +141,7 @@ pub async fn stream_openui_panel(app: AppHandle, req: OpenUIStreamRequest) -> Re
 
     let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
 
-    let detail = if req.is_locator || req.is_mask_review {
+    let detail = if req.is_locator || req.is_mask_review || req.image_detail.as_deref() == Some("high") {
         "high"
     } else {
         "low"
@@ -187,9 +189,13 @@ pub async fn stream_openui_panel(app: AppHandle, req: OpenUIStreamRequest) -> Re
     }
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            if req.is_mask_review || req.is_locator { 20 } else { 45 },
-        ))
+        .timeout(std::time::Duration::from_secs(if req.is_mask_review {
+            20
+        } else if req.is_locator {
+            35
+        } else {
+            45
+        }))
         .build()
         .map_err(|e| format!("Failed creating HTTP client: {}", e))?;
     let res = loop {

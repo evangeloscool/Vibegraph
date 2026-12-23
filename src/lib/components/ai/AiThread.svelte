@@ -8,7 +8,9 @@
   import { vibegraphLibrary } from '../../openui/library';
   import { studio } from '../../studio.svelte';
   import { generateOpenUIConsole, streamProgram, surfaceProgram, localLooks, quickToolsProgram } from '../../ai/panels';
+  import { chat } from '../../ai/chat.svelte';
   import VibeMark from '../controls/VibeMark.svelte';
+  import ChatLog from './ChatLog.svelte';
 
   let choosing = $state(false);
   let activeQuick = $state<'tools' | 'mix' | 'check' | 'surface' | null>(null);
@@ -178,7 +180,7 @@
             class="rounded-none bg-[#263348] p-2 text-xs text-[#b5d7ff] hover:bg-[#334a69]"
             onclick={() => {
               choosing = false;
-              void generateOpenUIConsole(brief + ' look');
+              void chat.during('ask', brief + ' look', () => generateOpenUIConsole(brief + ' look'));
             }}
           >
             {brief}
@@ -189,21 +191,11 @@
     {#if studio.reviewingPanel}<p class="mb-2 text-xs text-blue-300">
         Reviewing controls · Your edits are unchanged
       </p>{/if}
+    <ChatLog />
   {/if}
   {#if current}
     {#key current.id}
       <div class="ai-turn space-y-2.5">
-        <!-- Only show the user prompt bubble when the user actually asked the AI something -->
-        {#if current.kind === 'ask'}
-          <div class="flex justify-end">
-            <div
-              class="max-w-[88%] rounded-none border border-[#2a2a34] bg-[#1d1d24] px-2.5 py-1.5 text-[11.5px] leading-snug text-[#ececf2]"
-            >
-              {current.label}
-            </div>
-          </div>
-        {/if}
-
         {#if current.note}
           <p class="rounded-none bg-[#241f12] px-2.5 py-1.5 text-[10.5px] text-[#e7cf8b]">{current.note}</p>
         {/if}

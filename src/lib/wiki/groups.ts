@@ -1,6 +1,5 @@
 /** Wiki sections (the tabs) and groups (the shelves), with their colour and intro text. */
 import { CATEGORY_META, type ToolCategory } from '../effects/filters';
-import { FEATURE_GROUPS } from './entries/features';
 import type { WikiGroup, WikiSection } from './types';
 
 export const WIKI_SECTIONS: { id: WikiSection; label: string }[] = [
@@ -61,7 +60,63 @@ export const WIKI_GROUPS: WikiGroup[] = [
     intro:
       'Curve presets from the Curves panel. A curve remaps every brightness level, so it can add contrast, fade blacks or tint shadows.',
   },
-  ...FEATURE_GROUPS,
+  {
+    id: 'grading',
+    section: 'features',
+    label: 'Colour Grading',
+    accent: '#f472b6',
+    intro: 'Fine colour control beyond the basic sliders: per-colour mixing, split toning and hand-drawn curves.',
+  },
+  {
+    id: 'framing',
+    section: 'features',
+    label: 'Framing, Text & Scenes',
+    accent: '#94a3b8',
+    intro: 'Change the frame around the photo: crop and straighten it, add a title, or place it in a scene.',
+  },
+  {
+    id: 'select',
+    section: 'features',
+    label: 'Selection',
+    accent: '#2680eb',
+    intro: 'Pick what to edit. Selections feed the object effects, cut-outs and removal tools.',
+  },
+  {
+    id: 'objects',
+    section: 'features',
+    label: 'Object Effects',
+    accent: '#14b8a6',
+    intro: 'Edits that follow the outline of a selected object, so only that object changes.',
+  },
+  {
+    id: 'cutremove',
+    section: 'features',
+    label: 'Cut-out & Remove',
+    accent: '#f97316',
+    intro: 'Lift objects out of the photo, move them, or remove them and fill the gap. These work offline.',
+  },
+  {
+    id: 'layersai',
+    section: 'features',
+    label: 'Layers & AI',
+    accent: '#c084fc',
+    intro:
+      'Stack edits as layers and blend them, or describe a change and let the AI make it (needs an API key in Settings).',
+  },
+  {
+    id: 'paint',
+    section: 'features',
+    label: 'Paint & Retouch',
+    accent: '#fb7185',
+    intro: 'Work on the photo by hand: paint, erase, clone, reshape.',
+  },
+  {
+    id: 'output',
+    section: 'features',
+    label: 'Document & Export',
+    accent: '#34d399',
+    intro: 'The size of the document, several photos at once, and getting the result out.',
+  },
   ...(Object.keys(CATEGORY_META) as ToolCategory[]).map((c) => ({
     id: `tool-${c}`,
     section: 'tools' as const,

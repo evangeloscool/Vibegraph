@@ -10,6 +10,18 @@ import {
 } from '@huggingface/transformers';
 import { MinCut } from './mincut';
 import { fitGmm, gmmCost } from './colorGmm';
+import { letteringAlternative } from './lettering';
+import {
+  applyClickedPiece,
+  countInside,
+  cropToFull,
+  fullToPayload,
+  insideAt,
+  keepUntouched,
+  mergeMasks,
+  retained,
+} from './maskCombine';
+import { pickPrompted } from '../util/geometry';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -22,7 +34,6 @@ interface PointPrompt {
   label: 0 | 1; // 1 = include, 0 = exclude
 }
 
-import { promptScore } from '../util/geometry';
 /** Drag-box prompt, content-normalized corners. */
 interface BoxPrompt {
   x0: number;
@@ -82,7 +93,6 @@ let cachedWorkGuide: DetailGuide | null = null;
 
 // Reusable node-index scratch for the band graph cut (kept at -1 between calls)
 let scratchNodeIdx: Int32Array | null = null;
-let cachedGuideStatsClick: { r: number; meanI: Float32Array; varI: Float32Array } | null = null;
 let cachedGuideStatsHover: { r: number; meanI: Float32Array; varI: Float32Array } | null = null;
 
 function postStatus(phase: 'loading' | 'encoding' | 'ready' | 'error', message: string, progress?: number) {
@@ -95,25 +105,17 @@ function postStatus(phase: 'loading' | 'encoding' | 'ready' | 'error', message: 
   });
 }
 
-async function detectWebGpuF16(): Promise<{ webgpu: boolean; f16: boolean }> {
+async function hasWebGpu(): Promise<boolean> {
   try {
-    const nav = navigator as Navigator & {
-      gpu?: { requestAdapter: () => Promise<{ features?: Set<string> } | null> };
-    };
-    if (!nav.gpu) return { webgpu: false, f16: false };
-    const adapter = await nav.gpu.requestAdapter();
-    if (!adapter) return { webgpu: false, f16: false };
-    return {
-      webgpu: true,
-      f16: Boolean(adapter.features?.has('shader-f16')),
-    };
+    const nav = navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } };
+    return Boolean(await nav.gpu?.requestAdapter());
   } catch {
-    return { webgpu: false, f16: false };
+    return false;
   }
 }
 
 async function loadModel(
-  caps: { webgpu: boolean; f16: boolean },
+  webgpu: boolean,
   onProgress: (info: { status?: string; file?: string; loaded?: number; total?: number; progress?: number }) => void,
   fileProgress: Map<string, { loaded: number; total: number }>,
 ): Promise<{ proc: Sam2Processor; mdl: Sam2Model; device: 'webgpu' | 'wasm' }> {
@@ -123,7 +125,7 @@ async function loadModel(
     progress_callback: onProgress,
   })) as unknown as Sam2Processor;
 
-  if (caps.webgpu) {
+  if (webgpu) {
     try {
       const mdl = (await EdgeTamModel.from_pretrained(MODEL_REPO, {
         device: 'webgpu',
@@ -173,8 +175,7 @@ async function ensureLoaded(): Promise<void> {
       }
     };
 
-    const caps = await detectWebGpuF16();
-    const res = await loadModel(caps, onProgress, fileProgress);
+    const res = await loadModel(await hasWebGpu(), onProgress, fileProgress);
     processor = res.proc;
     model = res.mdl;
     activeDevice = res.device;
@@ -190,13 +191,18 @@ async function ensureLoaded(): Promise<void> {
   }
 }
 
-async function capImage(img: RawImage, maxDim: number): Promise<RawImage> {
+function capImage(img: RawImage, maxDim: number): RawImage {
   const longest = Math.max(img.width, img.height);
   if (longest <= maxDim) return img;
   const scale = maxDim / longest;
   const nw = Math.max(16, Math.round(img.width * scale));
   const nh = Math.max(16, Math.round(img.height * scale));
-  return await img.resize(nw, nh);
+  // RawImage.resize samples too few pixels when shrinking a lot, which turns fine texture into false patterns
+  const canvas = new OffscreenCanvas(nw, nh);
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img.toCanvas() as OffscreenCanvas, 0, 0, nw, nh);
+  return new RawImage(ctx.getImageData(0, 0, nw, nh).data, nw, nh, 4).convert(img.channels);
 }
 
 /**
@@ -407,7 +413,7 @@ function guidedFilterProb(
  * 1. Keeps every foreground component touched by a positive click point (within ±4px)
  *    plus any major sibling component (>= 15% of largest kept component & >= 120px) so
  *    split objects stay intact while 100% of stray wall/floor speckles are eliminated.
- * 2. Fills tiny enclosed background pinholes (< 0.4% of mask area) not touched by a negative click.
+ * 2. Fills enclosed background pinholes of at most 12 px that no negative click touches.
  */
 function cleanMaskComponents(
   binary: Uint8Array,
@@ -532,7 +538,6 @@ function cleanMaskComponents(
 
   if (keptCount < 16) return kept;
 
-  // Fill tiny enclosed background pinholes (< 0.4% of mask area) not touched by any negative click
   const bgVisited = new Uint8Array(n);
   let head = 0;
   let tail = 0;
@@ -760,8 +765,8 @@ const CUT_LAMBDA = 4; // weight of the EdgeTAM probability (keeps thin parts / c
 const CUT_COLOUR = 3; // weight of the local fg/bg colour model (GrabCut-style colour term)
 const HALF_RES_MIN_PIXELS = 500_000; // never halve small images (outline would step)
 const CUT_NODE_BUDGET = 40_000; // per-mask band size target (keeps clicks fast on mid-range CPUs)
-const CUT_MAX_NODES = 120_000;
-const CUT_EIGHT_MAX = 30_000; // above this many band pixels, use 4-connectivity // safety cap for very large masks on slow machines
+const CUT_MAX_NODES = 120_000; // safety cap for very large masks on slow machines
+const CUT_EIGHT_MAX = 30_000; // above this many band pixels, use 4-connectivity
 const CUT_INF = 1e11;
 
 /**
@@ -1275,7 +1280,6 @@ function bandRadiusFor(w: number, h: number): number {
 
 const GC_WORK_PX = 90_000; // working-resolution budget
 const GC_K = 5; // GMM components per side
-const GC_ITERS = 1;
 const GC_GAMMA = 50;
 const GC_PRIOR = 1.0; // weight of EdgeTAM's opinion next to the colour models
 const GC_SCALE = 16;
@@ -1404,72 +1408,64 @@ function globalGrabCut(
 
   const fgIdx = new Int32Array(ln);
   const bgIdx = new Int32Array(ln);
-  for (let iter = 0; iter < GC_ITERS; iter++) {
-    let nf = 0,
-      nb = 0;
-    for (let j = 0; j < ln; j++) {
-      if (label[j]) fgIdx[nf++] = j;
-      else bgIdx[nb++] = j;
-    }
-    const fg = fitGmm(lrgb, fgIdx, nf, GC_K);
-    const bg = fitGmm(lrgb, bgIdx, nb, GC_K);
-    if (!fg || !bg) return kept;
+  let nf = 0,
+    nb = 0;
+  for (let j = 0; j < ln; j++) {
+    if (label[j]) fgIdx[nf++] = j;
+    else bgIdx[nb++] = j;
+  }
+  const fg = fitGmm(lrgb, fgIdx, nf, GC_K);
+  const bg = fitGmm(lrgb, bgIdx, nb, GC_K);
+  if (!fg || !bg) return kept;
 
-    const graph = new MinCut(count, count * 4);
-    for (let t = 0; t < count; t++) {
-      const j = nodes[t];
-      const x = j % lw;
-      const y = (j - x) / lw;
-      const o = j * 3;
-      const r = lrgb[o],
-        g = lrgb[o + 1],
-        b = lrgb[o + 2];
-      let p = 1 / (1 + Math.exp(-llog[j]));
-      p = p < 0.02 ? 0.02 : p > 0.98 ? 0.98 : p;
-      let costFg = gmmCost(fg, r, g, b) - Math.log(p) * GC_PRIOR;
-      let costBg = gmmCost(bg, r, g, b) - Math.log(1 - p) * GC_PRIOR;
-      if (fixedFg[j]) costBg = 1e6;
-      if (fixedBg[j]) costFg = 1e6;
-      const m = costFg < costBg ? costFg : costBg;
-      graph.addTerminal(t, Math.round((costBg - m) * GC_SCALE), Math.round((costFg - m) * GC_SCALE));
+  const graph = new MinCut(count, count * 4);
+  for (let t = 0; t < count; t++) {
+    const j = nodes[t];
+    const x = j % lw;
+    const y = (j - x) / lw;
+    const o = j * 3;
+    const r = lrgb[o],
+      g = lrgb[o + 1],
+      b = lrgb[o + 2];
+    let p = 1 / (1 + Math.exp(-llog[j]));
+    p = p < 0.02 ? 0.02 : p > 0.98 ? 0.98 : p;
+    let costFg = gmmCost(fg, r, g, b) - Math.log(p) * GC_PRIOR;
+    let costBg = gmmCost(bg, r, g, b) - Math.log(1 - p) * GC_PRIOR;
+    if (fixedFg[j]) costBg = 1e6;
+    if (fixedBg[j]) costFg = 1e6;
+    const m = costFg < costBg ? costFg : costBg;
+    graph.addTerminal(t, Math.round((costBg - m) * GC_SCALE), Math.round((costFg - m) * GC_SCALE));
 
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy;
-        if (ny < 0 || ny >= lh) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = x + dx;
-          if (nx < 0 || nx >= lw) continue;
-          const q = ny * lw + nx;
-          const tq = node[q];
-          if (tq !== -1 && tq < t) continue;
-          const q3 = q * 3;
-          const dr = r - lrgb[q3],
-            dg = g - lrgb[q3 + 1],
-            db = b - lrgb[q3 + 2];
-          const dist = dx !== 0 && dy !== 0 ? Math.SQRT2 : 1;
-          const wt = Math.round(
-            (GC_GAMMA / dist) *
-              (GC_SMOOTH_FLOOR + (1 - GC_SMOOTH_FLOOR) * Math.exp(-beta * (dr * dr + dg * dg + db * db))) *
-              GC_SCALE,
-          );
-          if (wt <= 0) continue;
-          if (tq === -1) {
-            if (label[q]) graph.addTerminal(t, wt, 0);
-            else graph.addTerminal(t, 0, wt);
-          } else graph.addEdge(t, tq, wt, wt);
-        }
+    for (let dy = -1; dy <= 1; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= lh) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= lw) continue;
+        const q = ny * lw + nx;
+        const tq = node[q];
+        if (tq !== -1 && tq < t) continue;
+        const q3 = q * 3;
+        const dr = r - lrgb[q3],
+          dg = g - lrgb[q3 + 1],
+          db = b - lrgb[q3 + 2];
+        const dist = dx !== 0 && dy !== 0 ? Math.SQRT2 : 1;
+        const wt = Math.round(
+          (GC_GAMMA / dist) *
+            (GC_SMOOTH_FLOOR + (1 - GC_SMOOTH_FLOOR) * Math.exp(-beta * (dr * dr + dg * dg + db * db))) *
+            GC_SCALE,
+        );
+        if (wt <= 0) continue;
+        if (tq === -1) {
+          if (label[q]) graph.addTerminal(t, wt, 0);
+          else graph.addTerminal(t, 0, wt);
+        } else graph.addEdge(t, tq, wt, wt);
       }
     }
-    graph.solve();
-    let changed = 0;
-    for (let t = 0; t < count; t++) {
-      const v = graph.isSource(t) ? 1 : 0;
-      if (label[nodes[t]] !== v) changed++;
-      label[nodes[t]] = v;
-    }
-    if (changed < count * 0.002) break;
   }
+  graph.solve();
+  for (let t = 0; t < count; t++) label[nodes[t]] = graph.isSource(t) ? 1 : 0;
 
   // Back to full resolution: free working pixels take the new label, the rest keep EdgeTAM's
   const out = new Uint8Array(kept);
@@ -1506,15 +1502,8 @@ function refineCandidatesForClick(
     return out;
   }
 
-  // Whole-image GrabCut for the candidate shown by default (best IoU) only: fixes large model
-  // mistakes the band cannot reach. The other candidates keep the fast band-only path.
-  let bestC = -1;
-  for (let k = 0; k < coarse.length; k++) if (bestC < 0 || coarse[k].iou > coarse[bestC].iou) bestC = k;
-  if (bestC >= 0) {
-    const c = coarse[bestC];
-    coarse = coarse.slice();
-    coarse[bestC] = { ...c, kept: globalGrabCut(c.kept, c.logit, rgb, w, h, posPoints, negPoints) };
-  }
+  // Whole-image GrabCut first: fixes large model mistakes the band cannot reach
+  coarse = coarse.map((c) => ({ ...c, kept: globalGrabCut(c.kept, c.logit, rgb, w, h, posPoints, negPoints) }));
 
   const R = bandRadiusFor(w, h);
 
@@ -1659,13 +1648,13 @@ async function handleEncode(imageId: string, dataUrl: string) {
 
   postStatus('encoding', 'Indexing image for 1-click selection…');
   const decodedImg = await RawImage.fromURL(dataUrl);
-  const flat = flattenTransparency(await capImage(decodedImg, 960));
+  const flat = flattenTransparency(capImage(decodedImg, 960));
   const rawImage = flat.img;
   cachedSourceAlpha = flat.alpha;
   cachedDetail = null;
   cachedWorkGuide = { w: rawImage.width, h: rawImage.height, rgb: packRgb(rawImage), alpha: flat.alpha };
   if (Math.max(decodedImg.width, decodedImg.height) >= Math.max(rawImage.width, rawImage.height) * DETAIL_MIN_GAIN) {
-    const big = await capImage(decodedImg, DETAIL_MAX);
+    const big = capImage(decodedImg, DETAIL_MAX);
     const flatBig = flat.backdrop ? flattenTransparency(big, flat.backdrop) : { img: big, alpha: null };
     cachedDetail = {
       w: flatBig.img.width,
@@ -1679,6 +1668,7 @@ async function handleEncode(imageId: string, dataUrl: string) {
     pixel_values: processed.pixel_values,
   });
 
+  recentClicks.clear();
   cachedImageId = imageId;
   cachedEmbeddings = embeddings;
   cachedOriginalSizes = processed.original_sizes;
@@ -1691,8 +1681,7 @@ async function handleEncode(imageId: string, dataUrl: string) {
   cachedGuideRgb = buildGuideRgb(rawImage);
   cachedGuideRgbHalf = downsampleRgbHalf(cachedGuideRgb, rawImage.width, rawImage.height);
   scratchNodeIdx = null;
-  cachedGuideStatsClick = precomputeGuideStats(cachedGuideLuma, cachedWidth, cachedHeight, 2);
-  cachedGuideStatsHover = cachedGuideStatsClick;
+  cachedGuideStatsHover = precomputeGuideStats(cachedGuideLuma, cachedWidth, cachedHeight, 2);
 
   postStatus('ready', `EdgeTAM Ready (${activeDevice.toUpperCase()})`);
   self.postMessage({ type: 'encoded', imageId, width: cachedWidth, height: cachedHeight });
@@ -1890,15 +1879,7 @@ async function runDecode(
   // Sort from smallest area (Fine Part) -> medium (Object) -> largest (Whole)
   rawCandidates.sort((a, b) => a.pixelCount - b.pixelCount);
 
-  let bestIndex = 0;
-  let bestIou = -Infinity;
-  for (let i = 0; i < rawCandidates.length; i++) {
-    const score = promptScore(rawCandidates[i], mw, mh, posPoints, negPoints);
-    if (score > bestIou) {
-      bestIou = score;
-      bestIndex = i;
-    }
-  }
+  const bestIndex = pickPrompted(rawCandidates, mw, mh, posPoints, negPoints);
 
   return { candidates: rawCandidates, bestIndex, w: mw, h: mh };
 }
@@ -2280,6 +2261,12 @@ const MATTE_CLIP = 0.06;
  */
 const MATTE_NOISE_BG = 2.0;
 const MATTE_NOISE_FG = 1.0;
+/**
+ * Background colour spread, relative to the foreground/background distance. Matting reads a pixel's colour, so
+ * it is trusted fully up to the first value and not at all from the second: there texture passes for hair.
+ */
+const MATTE_CALM = 0.1;
+const MATTE_BUSY = 0.25;
 
 /** out = src dilated by a (2r+1) square; tmp is scratch of the same size. */
 function dilateSquare(src: Uint8Array, w: number, h: number, r: number, tmp: Uint8Array, out: Uint8Array): void {
@@ -2562,6 +2549,8 @@ function matteEdges(p: EdgeTamMaskCandidate, g: DetailGuide): EdgeTamMaskCandida
     am = am < 0 ? 0 : am > 1 ? 1 : am;
     const sigB = Math.sqrt(Math.max(0, b2 - br * br - bg * bg - bb * bb));
     const sigF = Math.sqrt(Math.max(0, f2 - fr * fr - fg * fg - fb * fb));
+    conf *= Math.max(0, Math.min(1, (MATTE_BUSY - sigB / sep) / (MATTE_BUSY - MATTE_CALM)));
+    if (conf <= 0) continue;
     const lo = Math.min(0.6, (MATTE_NOISE_BG * sigB) / sep);
     const hi = Math.max(lo + 0.1, 1 - Math.min(0.45, (MATTE_NOISE_FG * sigF) / sep));
     const amN = (am - lo) / (hi - lo);
@@ -2690,90 +2679,6 @@ function guideFor(p: EdgeTamMaskCandidate): DetailGuide | null {
 // own mask is added to (Shift) or cut out of (Alt) that selection directly.
 // ---------------------------------------------------------------------------------------
 
-/** Rasterizes a cropped payload (or the canvas' base mask) to a full w*h alpha plane. */
-function cropToFull(m: EdgeTamBaseMask, w: number, h: number): Uint8Array {
-  const out = new Uint8Array(w * h);
-  const x0 = Math.max(0, Math.floor(m.nx * w));
-  const y0 = Math.max(0, Math.floor(m.ny * h));
-  const x1 = Math.min(w, Math.ceil((m.nx + m.nw) * w));
-  const y1 = Math.min(h, Math.ceil((m.ny + m.nh) * h));
-  if (m.nw <= 0 || m.nh <= 0) return out;
-  const sx = m.width / (m.nw * w);
-  const sy = m.height / (m.nh * h);
-  for (let y = y0; y < y1; y++) {
-    const ly = Math.floor((y + 0.5 - m.ny * h) * sy);
-    if (ly < 0 || ly >= m.height) continue;
-    const src = ly * m.width;
-    const dst = y * w;
-    for (let x = x0; x < x1; x++) {
-      const lx = Math.floor((x + 0.5 - m.nx * w) * sx);
-      if (lx >= 0 && lx < m.width) out[dst + x] = m.alpha[src + lx];
-    }
-  }
-  return out;
-}
-
-/** Tight-crops a full alpha plane back into a payload (alpha >= 128 is inside). */
-function fullToPayload(a: Uint8Array, w: number, h: number, iou: number): EdgeTamMaskCandidate | null {
-  let minX = w;
-  let minY = h;
-  let maxX = -1;
-  let maxY = -1;
-  let pixelCount = 0;
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    for (let x = 0; x < w; x++) {
-      const v = a[row + x];
-      if (v === 0) continue;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      if (v >= 128) pixelCount++;
-    }
-  }
-  if (pixelCount < 16) return null;
-  const cw = maxX - minX + 1;
-  const ch = maxY - minY + 1;
-  const alpha = new Uint8Array(cw * ch);
-  for (let y = 0; y < ch; y++) alpha.set(a.subarray((minY + y) * w + minX, (minY + y) * w + minX + cw), y * cw);
-  return { iou, pixelCount, nx: minX / w, ny: minY / h, nw: cw / w, nh: ch / h, width: cw, height: ch, alpha };
-}
-
-function insideAt(a: Uint8Array, w: number, h: number, px: number, py: number, r: number): boolean {
-  const cx = Math.round(px);
-  const cy = Math.round(py);
-  for (let y = Math.max(0, cy - r); y <= Math.min(h - 1, cy + r); y++)
-    for (let x = Math.max(0, cx - r); x <= Math.min(w - 1, cx + r); x++) if (a[y * w + x] >= 128) return true;
-  return false;
-}
-
-function countInside(a: Uint8Array): number {
-  let n = 0;
-  for (let i = 0; i < a.length; i++) if (a[i] >= 128) n++;
-  return n;
-}
-
-/** |a ∩ b| / |b| over hard (>= 128) pixels. */
-function retained(a: Uint8Array, b: Uint8Array, bCount: number): number {
-  if (bCount === 0) return 1;
-  let n = 0;
-  for (let i = 0; i < a.length; i++) if (a[i] >= 128 && b[i] >= 128) n++;
-  return n / bCount;
-}
-
-/** Shift: the larger alpha of the two. Alt: the selection with the piece cut out (soft edges kept). */
-function mergeMasks(prev: Uint8Array, piece: Uint8Array, adding: boolean): Uint8Array {
-  const out = new Uint8Array(prev.length);
-  if (adding) for (let i = 0; i < out.length; i++) out[i] = prev[i] > piece[i] ? prev[i] : piece[i];
-  else
-    for (let i = 0; i < out.length; i++) {
-      const keep = 255 - piece[i];
-      out[i] = prev[i] < keep ? prev[i] : keep;
-    }
-  return out;
-}
-
 /** Shift/Alt-drag: add the boxed object to the selection, or cut it out. */
 function mergeBoxWithBase(
   boxed: { candidates: EdgeTamMaskCandidate[]; bestIndex: number; w: number; h: number },
@@ -2819,6 +2724,12 @@ async function combineWithBase(
   const prev = cropToFull(base, w, h);
   const prevCount = countInside(prev);
   if (prevCount < 16) return null;
+  const unchanged = () => {
+    const same = fullToPayload(prev, w, h, 1);
+    return same ? { candidates: [same], bestIndex: 0 } : null;
+  };
+  // Alt-click beside the selection: there is nothing to cut
+  if (!adding && !insideAt(prev, w, h, px, py, 2)) return unchanged();
 
   // What the new click selects on its own (asked as a positive point, also for Alt-clicks).
   // The quick preview-quality decode is enough to judge the refined answers; the full edge
@@ -2847,6 +2758,7 @@ async function combineWithBase(
   const ref = refPiece ? merge(refPiece.full) : null;
   const refCount = ref ? countInside(ref) : prevCount;
 
+  const minChange = Math.max(16, prevCount * 0.003);
   // Keep the model's refined answers that still respect the old selection.
   const valid: EdgeTamMaskCandidate[] = [];
   for (const c of promptUsable ? multi.candidates : []) {
@@ -2862,7 +2774,10 @@ async function combineWithBase(
       if (retained(full, ref ?? prev, refCount) < 0.93) continue;
       if (area > prevCount * 1.1) continue;
     }
-    valid.push(c);
+    const piece = applyClickedPiece(prev, full, w, h, px, py, adding);
+    const p = fullToPayload(piece, w, h, c.iou);
+    // A speck at the click is not an answer: the click on its own does better then
+    if (p && Math.abs(p.pixelCount - prevCount) >= minChange) valid.push(p);
   }
 
   const out: EdgeTamMaskCandidate[] = [...valid];
@@ -2884,8 +2799,7 @@ async function combineWithBase(
     }
     if (out.length === 0) {
       // Nothing to add or cut here: keep the selection exactly as it was.
-      const same = fullToPayload(prev, w, h, 1);
-      return same ? { candidates: [same], bestIndex: 0 } : null;
+      return unchanged();
     }
     if (!best) best = out[0];
   }
@@ -2894,12 +2808,11 @@ async function combineWithBase(
   if (adding) {
     // Shift means "add what I clicked": default to the smallest answer that really adds
     // something, so an area cut out earlier isn't pulled back in. Tab still offers the larger ones.
-    const minGain = Math.max(16, prevCount * 0.003);
     for (const c of out) {
       const full = cropToFull(c, w, h);
       let gain = 0;
       for (let i = 0; i < full.length; i++) if (full[i] >= 128 && prev[i] < 128) gain++;
-      if (gain >= minGain) {
+      if (gain >= minChange) {
         best = c;
         break;
       }
@@ -2912,99 +2825,43 @@ async function combineWithBase(
   return { candidates: out, bestIndex: Math.max(0, out.indexOf(best)) };
 }
 
-/** Raw (working-resolution) masks of the last click, for refining Tab alternatives later. */
-let lastClick: { requestId: number; imageId: string; workW: number; raw: EdgeTamMaskCandidate[] } | null = null;
+/** Raw (working-resolution) masks of recent clicks, for refining Tab alternatives later. */
+interface RecentClick {
+  imageId: string;
+  work: { w: number; h: number };
+  raw: EdgeTamMaskCandidate[];
+  /** The selection a Shift/Alt-click started from. */
+  base?: EdgeTamBaseMask;
+}
+const RECENT_CLICKS = 12;
+const recentClicks = new Map<number, RecentClick>();
 
 /** Full-resolution edge snap (when there's a detail copy), then edge matting. */
-function finishEdges(c: EdgeTamMaskCandidate, workW: number): EdgeTamMaskCandidate {
-  const d = cachedDetail ? refineToDetail(c, workW) : c;
+function finishEdges(
+  c: EdgeTamMaskCandidate,
+  work: { w: number; h: number },
+  base?: EdgeTamBaseMask,
+): EdgeTamMaskCandidate {
+  const d = cachedDetail ? refineToDetail(c, work.w) : c;
   const g = guideFor(d);
-  return g ? matteEdges(d, g) : d;
+  const done = g ? matteEdges(d, g) : d;
+  return base ? keepUntouched(done, c, base, work, cachedDetail ?? work) : done;
 }
 
 function handleRefine(requestId: number, imageId: string, index: number) {
-  const last = lastClick;
-  const raw = last && last.requestId === requestId && last.imageId === imageId ? last.raw[index] : undefined;
-  if (!raw || cachedImageId !== imageId) {
+  const last = recentClicks.get(requestId);
+  const raw = last?.imageId === imageId ? last.raw[index] : undefined;
+  if (!last || !raw || cachedImageId !== imageId) {
     self.postMessage({ type: 'refined', requestId, index, candidate: null });
     return;
   }
   const t0 = performance.now();
-  const candidate = finishEdges({ ...raw, alpha: raw.alpha.slice() }, last!.workW);
+  const candidate = finishEdges({ ...raw, alpha: raw.alpha.slice() }, last.work, last.base);
   console.debug(`[EdgeTAM] Tab refine ${(performance.now() - t0).toFixed(1)}ms`);
   (self as unknown as { postMessage(msg: unknown, transfer?: Transferable[]): void }).postMessage(
     { type: 'refined', requestId, index, candidate },
     [candidate.alpha.buffer as ArrayBuffer],
   );
-}
-
-// Preserve the model mask as an alternative. For flat lettering, offer a second
-// candidate with enclosed regions matching the exterior removed (e.g. Q or O).
-function letteringAlternative(c: EdgeTamMaskCandidate, clicks: PointPrompt[]) {
-  const g = cachedWorkGuide;
-  const { width: w, height: h, alpha } = c;
-  if (!g || w < 12 || h < 12 || w * h > 450000) return null;
-  const ox = Math.round(c.nx * g.w),
-    oy = Math.round(c.ny * g.h);
-  const offset = (i: number) => 3 * ((oy + Math.floor(i / w)) * g.w + ox + (i % w));
-  const bins = new Uint32Array(4096);
-  const bin = (i: number) => {
-    const k = offset(i);
-    return ((g.rgb[k] >> 4) << 8) | ((g.rgb[k + 1] >> 4) << 4) | (g.rgb[k + 2] >> 4);
-  };
-  let solid = 0,
-    neutral = 0;
-  for (let i = 0; i < alpha.length; i++) {
-    if (alpha[i] < 12) bins[bin(i)]++;
-    if (alpha[i] < 220) continue;
-    solid++;
-    const k = offset(i);
-    const hi = Math.max(g.rgb[k], g.rgb[k + 1], g.rgb[k + 2]);
-    const lo = Math.min(g.rgb[k], g.rgb[k + 1], g.rgb[k + 2]);
-    if (hi - lo < 32 && lo > 150) neutral++;
-  }
-  if (solid < 60 || neutral < solid * 0.6) return null;
-  const protectedPixels = new Set(
-    clicks.filter((p) => p.label === 1).map((p) => (Math.floor(p.y * g.h) - oy) * w + Math.floor(p.x * g.w) - ox),
-  );
-  const seen = new Uint8Array(alpha.length),
-    queue = new Int32Array(alpha.length);
-  const out = alpha.slice();
-  let removed = 0;
-  const backgroundLike = (i: number) => {
-    const k = offset(i);
-    return (
-      alpha[i] >= 128 &&
-      Math.max(g.rgb[k], g.rgb[k + 1], g.rgb[k + 2]) - Math.min(g.rgb[k], g.rgb[k + 1], g.rgb[k + 2]) > 56
-    );
-  };
-  for (let i = 0; i < alpha.length; i++) {
-    if (seen[i] || !backgroundLike(i)) continue;
-    let tail = 1,
-      matches = 0,
-      enclosed = true;
-    queue[0] = i;
-    seen[i] = 1;
-    for (let head = 0; head < tail; head++) {
-      const j = queue[head];
-      if (bins[bin(j)] >= 2) matches++;
-      if (protectedPixels.has(j) || j < w || j >= alpha.length - w || j % w === 0 || j % w === w - 1) {
-        enclosed = false;
-        continue;
-      }
-      for (const next of [j - 1, j + 1, j - w, j + w]) {
-        if (alpha[next] < 128) enclosed = false;
-        if (!seen[next] && backgroundLike(next)) {
-          seen[next] = 1;
-          queue[tail++] = next;
-        }
-      }
-    }
-    if (!enclosed || tail < 12 || tail > solid * 0.34 || matches < tail * 0.5) continue;
-    for (let j = 0; j < tail; j++) out[queue[j]] = 0;
-    removed += tail;
-  }
-  return removed ? { ...c, alpha: out, pixelCount: Math.max(1, c.pixelCount - removed) } : null;
 }
 
 async function handleDecode(
@@ -3062,7 +2919,7 @@ async function handleDecode(
   }
 
   if (!isHover && !base && !box && rawCandidates[bestIndex]) {
-    const alt = letteringAlternative(rawCandidates[bestIndex], points);
+    const alt = letteringAlternative(rawCandidates[bestIndex], points, cachedWorkGuide);
     if (alt) {
       rawCandidates.splice(bestIndex, 0, alt);
       // The original neural prediction remains the next Tab choice.
@@ -3071,14 +2928,16 @@ async function handleDecode(
   if (!isHover) {
     // Only the shown mask gets the (slower) edge passes now; Tab alternatives are refined
     // when the user switches to them.
-    lastClick = {
-      requestId,
+    const work = { w: decoded.w, h: decoded.h };
+    recentClicks.set(requestId, {
       imageId,
-      workW: decoded.w,
+      work,
       raw: rawCandidates.map((c) => ({ ...c, alpha: c.alpha.slice() })),
-    };
+      base,
+    });
+    if (recentClicks.size > RECENT_CLICKS) recentClicks.delete(recentClicks.keys().next().value!);
     const t0 = performance.now();
-    rawCandidates = rawCandidates.map((c, i) => (i === bestIndex ? finishEdges(c, decoded.w) : { ...c, draft: true }));
+    rawCandidates = rawCandidates.map((c, i) => (i === bestIndex ? finishEdges(c, work, base) : { ...c, draft: true }));
     console.debug(`[EdgeTAM] edge refine + matting ${(performance.now() - t0).toFixed(1)}ms`);
   }
 

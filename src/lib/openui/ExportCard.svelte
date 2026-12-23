@@ -67,7 +67,7 @@
       }
       const mime = format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
       const scaleMode = scale;
-      const res = studio.getNativeExportDataUrl?.({
+      const res = await studio.exportImage?.({
         mime,
         quality: quality / 100,
         scaleMode,

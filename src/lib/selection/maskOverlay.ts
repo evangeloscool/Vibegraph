@@ -1,3 +1,4 @@
+import { MB, PictureCache, pictureBytes } from '../util/pictureCache';
 import type { SceneObject } from './sceneObjects';
 
 export interface DecodedMask {
@@ -11,7 +12,10 @@ export interface DecodedMask {
   selectedCanvas: HTMLCanvasElement;
 }
 
-const maskCache = new Map<string, DecodedMask>();
+const maskCache = new PictureCache<DecodedMask>(
+  256 * MB,
+  (m) => m.alpha.length + pictureBytes(m) + 3 * pictureBytes(m.outlineCanvas),
+);
 const pendingDecodes = new Map<string, Promise<DecodedMask | null>>();
 
 /** Area-average downscale of an alpha plane. */
@@ -248,6 +252,13 @@ export function registerAlphaMask(
   maskCache.set(maskDataUrl, decoded);
   return { maskDataUrl, decoded };
 }
+
+/** Frees masks no object uses any more. One that comes back with undo is decoded again (PhotoCanvas). */
+export const releaseMasks = (objects: SceneObject[], keepSpare: boolean) =>
+  maskCache.release(
+    objects.flatMap((o) => [o.maskDataUrl, o.baseMaskDataUrl]),
+    keepSpare,
+  );
 
 export function getDecodedMaskForObject(obj: SceneObject): DecodedMask | undefined {
   if (obj.maskDataUrl) {

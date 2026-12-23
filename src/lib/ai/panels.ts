@@ -18,13 +18,7 @@ import {
   withKeySetup,
 } from '../openui/objectConsoles';
 import { studio, type AiTurn } from '../studio.svelte';
-import {
-  buildCatalogConsole,
-  buildToolConsole,
-  buildToolIntentConsole,
-  matchToolIntent,
-  recommendToolsFor,
-} from '../openui/toolConsoles';
+import { buildCatalogConsole, buildToolConsole, buildToolIntentConsole, matchToolIntent } from '../openui/toolConsoles';
 import { getFilterDef, type ToolTarget } from '../effects/filters';
 import { isTauriRuntime, stripDataUrlPrefix, stripMarkdownFences } from './runtime';
 
@@ -32,6 +26,9 @@ import { createParser } from '@openuidev/svelte-lang';
 import { vibegraphLibrary } from '../openui/library';
 import { aiCursor } from './aiCursor.svelte';
 import { aiErrorText, isRequestFailure } from './aiError';
+import { backupIdeas, parseIdeas, withIdeas, type Idea } from './ideas';
+import { ideaStore } from './ideaStore.svelte';
+import { chat } from './chat.svelte';
 
 let activeStreamSeq = 0;
 let pending: AbortController | undefined;
@@ -39,7 +36,7 @@ function nextPanel(review = false) {
   pending?.abort();
   pending = new AbortController();
   studio.reviewingPanel = review;
-  if (aiCursor.animating) aiCursor.stop();
+  if (aiCursor.animating) aiCursor.reset();
   return ++activeStreamSeq;
 }
 
@@ -58,6 +55,39 @@ export function validPanel(text: string, scope?: PanelScope) {
   } catch {
     return false;
   }
+}
+
+/** The ideas in a panel, wherever they are in it. */
+function ideasIn(program: string): Idea[] {
+  if (!program.includes('Recommendations(')) return [];
+  const find = (node: unknown): unknown => {
+    if (!node || typeof node !== 'object') return undefined;
+    const { typeName, props } = node as { typeName?: string; props?: Record<string, unknown> };
+    if (typeName === 'Recommendations') return props?.items;
+    const children = props?.children;
+    return Array.isArray(children) ? children.map(find).find((items) => items !== undefined) : undefined;
+  };
+  try {
+    return parseIdeas(find(createParser(vibegraphLibrary.toJSONSchema()).parse(program).root));
+  } catch {
+    return [];
+  }
+}
+
+/** A finished panel's ideas are the ones on offer from now on. One without any leaves the last ones. */
+function offerIdeas() {
+  const found = ideasIn(studio.openuiResponse);
+  if (found.length) ideaStore.set(found, studio.selectedObjectId);
+}
+
+/** Puts ideas into the panel that is open, without making the rest of it again. */
+export function showIdeas(ideas: Idea[]) {
+  const program = withIdeas(studio.openuiResponse, ideas);
+  if (studio.isStreamingUI || !validPanel(program)) return;
+  studio.openuiResponse = program;
+  const turn = studio.aiTurns.find((t) => t.id === studio.aiTurnId);
+  if (turn?.status === 'done') turn.program = program;
+  offerIdeas();
 }
 
 // ---------------- Generative sidebar turns ----------------
@@ -126,6 +156,8 @@ export function reviewControls(program: string, objectId: string | null = null) 
   studio.aiTurnId = null;
   studio.openuiRunId++;
   studio.openuiResponse = program;
+  if (!program) ideaStore.clear();
+  else offerIdeas();
 }
 
 export function reviewObject(id: string) {
@@ -148,6 +180,7 @@ export function showTurn(id: number) {
   studio.openuiErrors = [];
   studio.openuiResponse = turn.program;
   studio.aiTurnId = id;
+  offerIdeas();
 }
 
 /**
@@ -177,6 +210,7 @@ export async function streamProgram(program: string, delayMs = 18, turn?: AiTurn
   if (seq === activeStreamSeq) {
     studio.isStreamingUI = false;
     if (turn) finishTurn(turn);
+    offerIdeas();
   }
 }
 
@@ -281,7 +315,7 @@ export function refreshSelectionPanel() {
   suppressAiAutoApplyForNextRun();
   const program = studio.selectedObjectId
     ? selectedAreaProgram
-    : buildWholeSceneConsole(studio.sceneObjects, studio.hasImage, studio.hasGeminiConfigured);
+    : buildWholeSceneConsole(studio.hasImage, studio.hasGeminiConfigured);
   void streamProgram(program, 0);
 }
 
@@ -351,12 +385,14 @@ export async function runPanelTurn(opts: {
     const prompt = [
       sel ? `[Selected: "${sel.label}" (id: ${sel.id}, category: ${sel.category})]` : '[Nothing selected: whole photo]',
       describeEditState(),
+      ideaStore.shownText(),
+      whatHappened(),
       scope && opts.kind === 'update' ? 'Provide local fine-tuning controls after this edit: ' + opts.label : opts.ask,
       PANEL_RULES,
       scope === 'paint'
         ? 'Use only Console, Section, MaskTool and ModelAction with ideogram-inpaint. No global sliders.'
         : scope
-          ? 'Only edit the selected object. Use Console, Section, ObjectScope, ObjectSlider or FilterTool with explicit target object. Never use ToneSlider.'
+          ? 'Only edit the selected object. Use Console, Section, ObjectScope, ObjectSlider, Recommendations or FilterTool with explicit target object. Never use ToneSlider.'
           : '',
       opts.guide ? `Starting point (valid OpenUI you may reuse, trim, reorder and retitle):\n${baseline()}` : '',
     ]
@@ -407,6 +443,7 @@ export async function runPanelTurn(opts: {
     studio.openuiResponse = text;
     studio.isStreamingUI = false;
     finishTurn(turn);
+    offerIdeas();
   } catch (err) {
     if (seq !== activeStreamSeq) return;
     if (stale()) {
@@ -480,7 +517,7 @@ export async function openToolConsole(tool: string, target: ToolTarget = 'photo'
     ask: [
       `The user picked the "${def.name}" effect (${def.summary}). Parameters: ${params}.`,
       `The first child must be card = FilterTool("${def.id}", {...}, "${t}", true) with the values that look best on THIS photo (only list the ones you change).`,
-      'Then one collapsed Section("Goes well with", "", [ToolCatalog([3-5 related tool ids that suit this photo], target)], true). Nothing else.',
+      'Then one Section("Ideas for this photo", "", [Recommendations([...])]) with 3 things that go well with it on this photo. Nothing else.',
     ].join(' '),
     scope: t === 'object' && studio.selectedObjectId ? { objectId: studio.selectedObjectId } : undefined,
     baseline: () => buildToolConsole(tool, t),
@@ -498,8 +535,14 @@ export async function openPanelConsole(id: string) {
   }
 }
 
+/** The last of the conversation, so controls and ideas follow from it. */
+export function whatHappened(): string {
+  const past = chat.here.text(undefined, 6);
+  return past && `[Earlier on this photo, oldest first:\n${past}]`;
+}
+
 /** Short description of the current edit state, so the AI adjusts rather than restarts. */
-function describeEditState(): string {
+export function describeEditState(): string {
   const adj = studio.adjustments as unknown as Record<string, number | boolean | string>;
   const tone = Object.entries(adj)
     .filter(([k, v]) => typeof v === 'number' && v !== 0 && k !== 'presetId')
@@ -515,7 +558,7 @@ function describeEditState(): string {
 export async function selectObjectAndStreamUI(objectId: string | null) {
   studio.selectedObjectId = objectId;
   if (!studio.hasImage) {
-    await streamProgram(buildWholeSceneConsole([], false, studio.hasLlmConfigured), 10);
+    await streamProgram(buildWholeSceneConsole(false, studio.hasLlmConfigured), 10);
     return;
   }
   const obj = objectId ? studio.sceneObjects.find((o) => o.id === objectId) : undefined;
@@ -527,23 +570,18 @@ export async function selectObjectAndStreamUI(objectId: string | null) {
       ask: [
         'The user just opened this photo. Look closely at the actual image and design a bespoke, focused editing console tailored specifically to THIS photo.',
         'Title: 2-4 words naming what this image benefits from most, plus a concise 1-sentence visual observation.',
-        'You have full creative freedom to choose whichever OpenUI components and sections best fit THIS photo — e.g. ToneSlider, HslColorMixer, ColorWheels, ToneCurve, LookLab, LensControl, TransformControl, FilterTool, ToolCatalog (picking from any of the 100+ effects), SuggestionDeck, etc. Do NOT repeat a fixed template and do NOT include HistogramCard unless the image genuinely has severe clipping or tonal issues.',
+        'You have full creative freedom to choose whichever OpenUI components and sections best fit THIS photo — e.g. ToneSlider, HslColorMixer, ColorWheels, CurvesEditor, LookLab, LensControl, TransformControl, FilterTool, etc. Do NOT repeat a fixed template and do NOT include HistogramCard unless the image genuinely has severe clipping or tonal issues.',
+        'Always include Section("Ideas for this photo", "", [Recommendations([3-5 ideas])]), chosen from everything in the TOOLS and CATALOGUE lists for what you see here. Put it first when the ideas matter more than the sliders.',
         'Never change the photo on your own: omit the value argument on ToneSlider, and pass apply=false on any FilterTool. Keep the layout tight, varied, and genuinely specific to what you see.',
       ].join(' '),
-      baseline: () =>
-        buildWholeSceneConsole(
-          studio.sceneObjects,
-          true,
-          studio.hasGeminiConfigured,
-          recommendToolsFor(null, studio.histogram),
-        ),
+      baseline: () => buildWholeSceneConsole(true, studio.hasGeminiConfigured),
     });
     return;
   }
   await runPanelTurn({
     label: `Selected ${obj.shortLabel}`,
     kind: 'click',
-    ask: `The user clicked "${obj.label}" (${obj.category}) on the photo. Build the panel for editing it in THIS photo: keep the ObjectScope line first, then the 3-5 controls that matter most for this ${obj.category} here (ObjectSlider without a value), then the rest as collapsed sections. Any FilterTool must use apply false.`,
+    ask: `The user clicked "${obj.label}" (${obj.category}) on the photo. Build the panel for editing it in THIS photo: keep the ObjectScope line first, then the 3-5 controls that matter most for this ${obj.category} here (ObjectSlider without a value), then Section("Ideas for this photo", "", [Recommendations([3-4 ideas for it])]), then the rest as collapsed sections. Any FilterTool must use apply false.`,
     scope: { objectId: obj.id },
     baseline: () => buildObjectConsole(obj),
     guide: true,
@@ -638,10 +676,10 @@ export const surfaceProgram =
 export const localLooks =
   'root = Console("Colour studio", "Blend multiple looks or reuse a saved recipe.", [mix])\nmix = LookLab([{name:"Amber film",values:{warmth:26,fade:14,grain:12,saturation:-8}},{name:"Blue hour",values:{warmth:-24,contrast:18,shadows:14}},{name:"Soft light",values:{exposure:12,contrast:-18,highlights:-17}}])';
 
-/** One-click tools, grades and next steps, shown as previews of the open photo. */
-export const quickToolsProgram = (
-  title = 'Quick tools',
-) => `root = Console("${title}", "", [toolsSec, presetSec, sugSec])
+/** One-click tools, grades and the ideas for the open photo. */
+export const quickToolsProgram = (title = 'Quick tools') =>
+  withIdeas(
+    `root = Console("${title}", "", [toolsSec, presetSec])
 toolsSec = Section("${title === 'Quick tools' ? 'Open' : 'Quick Tools'}", "", [tools])
 tools = ToolCatalog(["panel:layers", "panel:crop", "panel:relight", "util:split"], "photo")
 presetSec = Section("Optional Scene Grade", "1-Click", [presets])
@@ -649,12 +687,9 @@ presets = SmartPresets("photo", [
   { id: "opt-warm", name: "Warm Vintage", values: { warmth: 14, fade: 10, grain: 12 } },
   { id: "opt-crisp", name: "Crisp Commercial", values: { contrast: 12, clarity: 10, vibrance: 10 } },
   { id: "opt-moody", name: "Moody Film", values: { exposure: -8, contrast: 18, vignette: 20 } }
-])
-sugSec = Section("Next Steps", "", [deck])
-deck = SuggestionDeck(2, [
-  { id: "next-crop", title: "Crop & Frame", tag: "Frame", accent: "#94a3b8", actionType: "open-crop", prompt: "crop" },
-  { id: "next-curves", title: "Tone Curves", tag: "Grade", accent: "#a855f7", actionType: "open-curves", prompt: "curves" }
-])`;
+])`,
+    ideaStore.list.length ? ideaStore.list : backupIdeas(studio.histogram, studio.selectedObject),
+  );
 
 export async function generateOpenUIConsole(userPrompt: string) {
   const trimmed = userPrompt.trim();

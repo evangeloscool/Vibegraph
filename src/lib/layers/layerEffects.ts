@@ -3,7 +3,7 @@
  * so the layer's colours are first spread into its see-through surroundings (no dark fringes), the
  * effect runs on that, and the layer's own outline is put back.
  */
-import { getFilterDef, runEffect, type FilterInstance } from '../effects/filters';
+import { getFilterDef, type FilterInstance } from '../effects/filters';
 import { STAGE_W, applyPixelAdjustments, drawPostEffects } from '../render/canvasEngine';
 import { defaultAdjustments, defaultCurves, studio, type ToneControlKey } from '../studio.svelte';
 import { alphaBox, makeCanvas } from '../util/canvas';
@@ -39,11 +39,25 @@ function withoutGaps(src: HTMLCanvasElement): ImageData {
   return x.getImageData(0, 0, w, h);
 }
 
+/**
+ * One effect to run on pixels without gaps. The code here hands these out (`yield`) and gets the
+ * result back, so the same steps can run at once or wait for a worker (smartObjects.ts).
+ */
+export interface EffectJob {
+  data: Uint8ClampedArray<ArrayBuffer>;
+  w: number;
+  h: number;
+  fx: FilterInstance;
+  scale: number;
+}
+export type Steps<T> = Generator<EffectJob, T, Uint8ClampedArray>;
+
 /** Runs `work` on the part of the layer that has a picture (plus room to spread) and returns the new layer. */
-function onPicture(
+function* onPicture(
   src: HTMLCanvasElement,
-  work: (region: HTMLCanvasElement, shrink: number) => ImageData,
-): HTMLCanvasElement {
+  draft: boolean,
+  work: (region: HTMLCanvasElement, shrink: number) => Steps<ImageData>,
+): Steps<HTMLCanvasElement> {
   const { width: W, height: H } = src;
   const all = src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, W, H).data;
   const alpha = new Uint8Array(W * H);
@@ -55,12 +69,12 @@ function onPicture(
     y0 = Math.max(0, box.y0 - room);
   const w = Math.min(W, box.x1 + room + 1) - x0,
     h = Math.min(H, box.y1 + room + 1) - y0;
-  const shrink = isDraft() && w * h > 300_000 ? Math.sqrt(300_000 / (w * h)) : 1;
+  const shrink = draft && w * h > 300_000 ? Math.sqrt(300_000 / (w * h)) : 1;
   const region = makeCanvas(Math.max(8, w * shrink), Math.max(8, h * shrink));
   const rx = region.getContext('2d', { willReadFrequently: true })!;
   rx.imageSmoothingQuality = 'high';
   rx.drawImage(src, x0, y0, w, h, 0, 0, region.width, region.height);
-  rx.putImageData(work(region, region.width / w), 0, 0);
+  rx.putImageData(yield* work(region, region.width / w), 0, 0);
   const out = makeCanvas(W, H);
   const ox = out.getContext('2d', { willReadFrequently: true })!;
   ox.imageSmoothingQuality = 'high';
@@ -69,15 +83,15 @@ function onPicture(
 }
 
 /** The layer with one of the photo effects on it. */
-export function effectOnLayer(src: HTMLCanvasElement, fx: FilterInstance): HTMLCanvasElement {
+export function* effectOnLayer(src: HTMLCanvasElement, fx: FilterInstance, draft: boolean): Steps<HTMLCanvasElement> {
   const def = getFilterDef(fx.tool);
   if (!def) return src;
-  return onPicture(src, (region, shrink) => {
+  return yield* onPicture(src, draft, function* (region, shrink) {
     const { width: w, height: h } = region;
     // pixel-sized settings mean the same as on the photo
     const scale = (src.width / Math.max(1, studio.contentRect.w * STAGE_W)) * shrink;
     const own = region.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h).data;
-    const out = new ImageData(new Uint8ClampedArray(runEffect(withoutGaps(region).data, w, h, fx, scale)), w, h);
+    const out = new ImageData(new Uint8ClampedArray(yield { data: withoutGaps(region).data, w, h, fx, scale }), w, h);
     let outline: ArrayLike<number> = own;
     let at = 3;
     if (RESHAPES.has(def.category)) {
@@ -86,7 +100,8 @@ export function effectOnLayer(src: HTMLCanvasElement, fx: FilterInstance): HTMLC
         shape[i] = shape[i + 1] = shape[i + 2] = own[i + 3];
         shape[i + 3] = 255;
       }
-      outline = runEffect(shape, w, h, { ...fx, place: fx.place && { ...fx.place, blend: 'normal' } }, scale);
+      const plain: FilterInstance = { ...fx, place: fx.place && { ...fx.place, blend: 'normal' } };
+      outline = yield { data: shape, w, h, fx: plain, scale };
       at = 1;
     }
     for (let i = 0; i < own.length; i += 4) out.data[i + 3] = outline[i + at];
@@ -95,8 +110,13 @@ export function effectOnLayer(src: HTMLCanvasElement, fx: FilterInstance): HTMLC
 }
 
 /** The layer with light and colour sliders on it. `strength` 0..100 fades them. */
-export function toneOnLayer(src: HTMLCanvasElement, values: ToneValues, strength: number): HTMLCanvasElement {
-  return onPicture(src, (region, shrink) => {
+export function* toneOnLayer(
+  src: HTMLCanvasElement,
+  values: ToneValues,
+  strength: number,
+  draft: boolean,
+): Steps<HTMLCanvasElement> {
+  return yield* onPicture(src, draft, function* (region, shrink) {
     const { width: w, height: h } = region;
     const scale = (src.width / Math.max(1, studio.contentRect.w * STAGE_W)) * shrink;
     const own = region.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h).data;
@@ -104,7 +124,7 @@ export function toneOnLayer(src: HTMLCanvasElement, values: ToneValues, strength
     const c = makeCanvas(w, h);
     const x = c.getContext('2d', { willReadFrequently: true })!;
     x.putImageData(base, 0, 0);
-    const adj = { ...defaultAdjustments(), vignette: 0, ...values };
+    const adj = { ...defaultAdjustments(), ...values };
     applyPixelAdjustments(x, { ...adj, blur: 0 }, defaultCurves());
     drawPostEffects(x, adj);
     const out = x.getImageData(0, 0, w, h);

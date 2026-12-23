@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tour } from '../../tour/tour.svelte';
   import VibeMark from '../controls/VibeMark.svelte';
+  import { MAX_ZOOM } from '../../render/sharpSize';
   import { studio } from '../../studio.svelte';
   import { saveProjectToDisk, closeActiveDocument } from '../../io/projectFile';
   import { saveAsPsd } from '../../io/psd';
@@ -431,8 +432,8 @@
       type="button"
       class="menu-item"
       role="menuitem"
-      disabled={!studio.hasImage || studio.zoom >= 4}
-      onclick={() => run(() => (studio.zoom = Math.min(4, studio.zoom + 0.25)))}
+      disabled={!studio.hasImage || studio.zoom >= MAX_ZOOM}
+      onclick={() => run(() => (studio.zoom = Math.min(MAX_ZOOM, studio.zoom + 0.25)))}
     >
       <span>Zoom In</span>
     </button>

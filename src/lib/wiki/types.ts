@@ -28,6 +28,10 @@ export interface WikiEntry {
   settingsTitle: string;
   keywords: string[];
   related: string[];
+  /** The tools, panels and menu commands it is about, for the check that every one has a page (entries/workspace.ts). */
+  covers?: string[];
+  /** Something you use by hand: without a preview for that reason, not because an AI makes the result. */
+  byHand?: boolean;
   /** What the "after" side shows. */
   previewNote: string;
   /** The "after" is an illustration of the idea, not this exact feature's output (AI features). */

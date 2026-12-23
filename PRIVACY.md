@@ -9,15 +9,17 @@ Some features do contact other companies, directly from your computer. This page
 ## What stays on your computer
 
 - Your photos, projects and exports. They are saved only where you choose.
+- Copies of unsaved documents, in the app's own storage, so they can be recovered after a crash. Each is deleted when you save or close its document, or choose Delete when the app offers to recover it.
 - Preferences, presets, looks, actions, imported LUTs and patterns, in the app's own storage.
 - Your AI keys. Saving keys is off by default for new profiles. They are written to disk only if you tick "Remember on this PC", encrypted by Windows for your account. Without the tick they are gone when you close the app. A key you have set in Windows yourself, such as `GEMINI_API_KEY`, is used only if you allow it in Preferences.
 - Object selection and 3D turning. They run on your computer. Your photo is not uploaded for them.
 
 ## What is sent when the AI is on
 
-With AI enabled, the app can send a copy of your photo, your request and edit details (such as layer names, text and slider values) directly to the configured AI provider. Your API key authenticates requests to that provider. This happens:
+With AI enabled, the app can send a copy of your photo, your request, your earlier requests on that photo and edit details (such as layer names, text and slider values) directly to the configured AI provider. Your API key authenticates requests to that provider. This happens:
 
 - when you open a photo or select something, so the AI can make controls that fit it;
+- after some edits, and when you have used up the suggestions in the sidebar, so the AI can suggest what to do next;
 - when you ask for an edit or use an AI tool. With a cutout layer selected, the AI can also receive a separate view of that layer before effects and transforms, alongside the canvas.
 
 With "Review masks with AI" enabled, background removal and rectangular Magic Grab can send a crop and a mask preview to your vision provider. A difficult cutout can also send the crop to your image provider for one additional paid mask request. Turning off mask review disables this fallback. Magic Grab can still use the image model to fill the area behind the subject.
@@ -42,7 +44,7 @@ Send photos of other people only if you are allowed to, and keep confidential pi
 
 To remove a saved key, use **Remove key** in Preferences. Windows environment variables are managed separately in Windows.
 
-In Windows **Installed apps**, choose Vibegraph and **Uninstall**. The option **Also delete settings, saved API keys and caches** starts checked. This clears your account's encrypted keys and Vibegraph WebView profile, including presets, looks, actions, imported LUTs and patterns, and downloaded model caches. Uncheck it to keep these for a reinstall. Updates and repairs preserve them. Direct MSI removal without the cleanup option also preserves them.
+In Windows **Installed apps**, choose Vibegraph and **Uninstall**. The option **Also delete settings, saved API keys and caches** starts checked. This clears your account's encrypted keys and Vibegraph WebView profile, including presets, looks, actions, imported LUTs and patterns, copies of unsaved documents, and downloaded model caches. Uncheck it to keep these for a reinstall. Updates and repairs preserve them. Direct MSI removal without the cleanup option also preserves them.
 
 Photos, projects and exports saved outside the private app profile are unaffected. Uninstalling cannot remove data already sent to a provider. The local profile is in %LOCALAPPDATA%\com.vibegraph.app.
 

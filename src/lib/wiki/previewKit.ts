@@ -48,7 +48,7 @@ export function renderAdjustments(
     textLayers?: TextLayer[];
   } = {},
 ): ImageData {
-  const adj: Adjustments = { ...defaultAdjustments(), vignette: 0, ...patch };
+  const adj: Adjustments = { ...defaultAdjustments(), ...patch };
   const ctx = canvasFor(src.width, src.height);
   if (adj.blur > 0) {
     const tmp = contextFrom(src);

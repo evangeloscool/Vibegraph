@@ -10,11 +10,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Vibegraph Setup")]
 [assembly: AssemblyProduct("Vibegraph")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 
 class Setup : Form {
-    const string Code="{AEAC251A-ED8A-448B-8879-93EC2BF44879}";
+    const string Code="{536DD4C2-A7B9-4D5A-B0E0-C133A2A1717B}";
+    const string FirstBeta="{AEAC251A-ED8A-448B-8879-93EC2BF44879}";
     const string OutlineBeta="{A4FBEF69-18CF-41EF-927E-4B721C6B8CA6}";
     const string LayerBeta="{B3E32F81-DE47-4027-8F5E-BDA370952128}";
     const string PrivacyBeta="{9C4B4CBF-8544-45A8-9304-EF837C3413CD}";
@@ -31,10 +32,10 @@ class Setup : Form {
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     static bool Installed(string id){return MsiQueryProductState(id)==5;}
-    readonly bool repair=Installed(Code), previous=Installed(Prior)||Installed(EarlierWizard)||Installed(BrandWizard)||Installed(PriorBeta)||Installed(CopyBeta)||Installed(PrivacyBeta)||Installed(LayerBeta)||Installed(OutlineBeta), legacy=Installed(Original);
+    readonly bool repair=Installed(Code), previous=Installed(Prior)||Installed(EarlierWizard)||Installed(BrandWizard)||Installed(PriorBeta)||Installed(CopyBeta)||Installed(PrivacyBeta)||Installed(LayerBeta)||Installed(OutlineBeta)||Installed(FirstBeta), legacy=Installed(Original);
     static Color C(string value){return ColorTranslator.FromHtml("#"+value);}
     readonly Color line=C("303035"), ink=C("eeeef1"), muted=C("b2b2bd"), blue=C("2680eb"), dark=C("101012");
-    readonly bool keepLocation=Installed(Code)||Installed(EarlierWizard)||Installed(BrandWizard)||Installed(PriorBeta)||Installed(CopyBeta)||Installed(PrivacyBeta)||Installed(LayerBeta)||Installed(OutlineBeta);
+    readonly bool keepLocation=Installed(Code)||Installed(EarlierWizard)||Installed(BrandWizard)||Installed(PriorBeta)||Installed(CopyBeta)||Installed(PrivacyBeta)||Installed(LayerBeta)||Installed(OutlineBeta)||Installed(FirstBeta);
     readonly Button[] tabs=new Button[3];
     Panel body, marker, header, status;
     TextBox path;
@@ -98,7 +99,7 @@ class Setup : Form {
         var logo=Add(header,new PictureBox{SizeMode=PictureBoxSizeMode.Zoom},16,9,25,25);
         using(var stream=Resource("logo.png"))using(var img=Image.FromStream(stream))logo.Image=new Bitmap(img);
         var name=TextAt(header,"Vibegraph Setup",50,0,140,43,ink,13,true);
-        var ver=TextAt(header,"v0.1.0 Beta",193,0,250,43,muted,11);
+        var ver=TextAt(header,"v0.2.0 Beta",193,0,250,43,muted,11);
         foreach(Control c in new Control[]{header,logo,name,ver})c.MouseDown+=Drag;
         exit=Btn(header,"\u00d7",510,5,34,32,header.BackColor);exit.Font=new Font("Segoe UI",18,GraphicsUnit.Pixel);
         exit.AccessibleName="Close";exit.FlatAppearance.MouseOverBackColor=C("bd3838");exit.Click+=delegate{Close();};

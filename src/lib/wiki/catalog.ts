@@ -4,6 +4,7 @@ import { featureEntries } from './entries/features';
 import { lookEntries } from './entries/looks';
 import { sliderEntries } from './entries/sliders';
 import { toolEntries } from './entries/tools';
+import { workspaceEntries } from './entries/workspace';
 import { WIKI_GROUPS, groupOf } from './groups';
 import type { WikiEntry } from './types';
 
@@ -12,7 +13,14 @@ let entriesCache: WikiEntry[] | null = null;
 /** Every effect, in sidebar order (sliders, presets, then tools by category). */
 export function wikiEntries(): WikiEntry[] {
   if (!entriesCache) {
-    const all = [...sliderEntries(), ...lookEntries(), ...curveEntries(), ...featureEntries(), ...toolEntries()];
+    const all = [
+      ...sliderEntries(),
+      ...lookEntries(),
+      ...curveEntries(),
+      ...featureEntries(),
+      ...workspaceEntries(),
+      ...toolEntries(),
+    ];
     const order = new Map(WIKI_GROUPS.map((g, i) => [g.id, i]));
     entriesCache = all
       .map((e, i) => ({ e, i }))
@@ -25,6 +33,9 @@ export function wikiEntries(): WikiEntry[] {
 export function wikiEntry(id: string | null | undefined): WikiEntry | undefined {
   return id ? wikiEntries().find((e) => e.id === id) : undefined;
 }
+
+/** The result comes from an AI model, so it can't be shown beforehand. */
+export const madeByAi = (e: WikiEntry): boolean => !e.byHand && !!(e.noPreview || e.illustration);
 
 export function searchWiki(query: string, entries: WikiEntry[] = wikiEntries()): WikiEntry[] {
   const q = query.trim().toLowerCase();

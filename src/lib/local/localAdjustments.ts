@@ -11,6 +11,7 @@
  * the result, which is blended back through the mask. Local sliders therefore act on top of the
  * global grade, like Lightroom's masks.
  */
+import { MB, PictureCache, pictureBytes } from '../util/pictureCache';
 import { applyPixelAdjustments } from '../render/canvasEngine';
 import { defaultAdjustments, defaultCurves, studio, type Adjustments } from '../studio.svelte';
 
@@ -124,11 +125,15 @@ function hasShape(la: LocalAdjustment): boolean {
 const maskCache = new Map<string, HTMLCanvasElement>();
 
 /** Decoded AI mask images. Decoding is async: the first frame renders without, then redraws. */
-const aiImages = new Map<string, HTMLImageElement | HTMLCanvasElement | 'loading'>();
+const aiImages = new PictureCache<HTMLImageElement | HTMLCanvasElement>(128 * MB, pictureBytes);
+const aiLoading = new Set<string>();
+function keepAiImage(url: string, picture: HTMLImageElement | HTMLCanvasElement) {
+  aiImages.release(studio.localAdjustments.map((a) => a.ai?.maskUrl));
+  aiImages.set(url, picture);
+}
 /** Coverage that is already drawn: no decoding, so the adjustment never blinks off. */
 export function primeAiMask(url: string, canvas: HTMLCanvasElement) {
-  aiImages.set(url, canvas);
-  if (aiImages.size > 40) aiImages.delete(aiImages.keys().next().value!);
+  keepAiImage(url, canvas);
 }
 /** Can this mask be drawn now? Starts loading its picture if not. */
 export function localMaskReady(la: LocalAdjustment): boolean {
@@ -136,16 +141,16 @@ export function localMaskReady(la: LocalAdjustment): boolean {
 }
 function aiImage(url: string): HTMLImageElement | HTMLCanvasElement | null {
   const hit = aiImages.get(url);
-  if (hit && hit !== 'loading') return hit;
-  if (!hit) {
-    aiImages.set(url, 'loading');
+  if (hit) return hit;
+  if (!aiLoading.has(url)) {
+    aiLoading.add(url);
     const img = new Image();
     img.onload = () => {
-      aiImages.set(url, img);
-      if (aiImages.size > 40) aiImages.delete(aiImages.keys().next().value!);
+      aiLoading.delete(url);
+      keepAiImage(url, img);
       studio.localMaskLoads += 1;
     };
-    img.onerror = () => aiImages.delete(url);
+    img.onerror = () => aiLoading.delete(url);
     img.src = url;
   }
   return null;
@@ -283,13 +288,16 @@ export function renderMask(la: LocalAdjustment, w: number, h: number): HTMLCanva
 
   // Masks of the same id at another size or shape are stale now
   for (const k of maskCache.keys()) if (k.startsWith(`${la.id}|${w}x${h}|`)) maskCache.delete(k);
-  if (maskCache.size > 24) maskCache.delete(maskCache.keys().next().value!);
   maskCache.set(key, c);
+  // A full-size export draws these at the photo's own size: keep few of those
+  let bytes = 0;
+  for (const [k, kept] of [...maskCache].reverse())
+    if ((bytes += pictureBytes(kept)) > 128 * MB && k !== key) maskCache.delete(k);
   return c;
 }
 
 function toAdjustments(adj: LocalAdj): Adjustments {
-  return { ...defaultAdjustments(), vignette: 0, ...adj };
+  return { ...defaultAdjustments(), ...adj };
 }
 
 /**
@@ -308,23 +316,29 @@ export function applyLocalAdjustments(
   const w = Math.max(1, Math.round(region.w));
   const h = Math.max(1, Math.round(region.h));
   const flatCurves = defaultCurves();
+  // Only what is on the canvas has to be worked out
+  const x0 = Math.max(0, rx),
+    y0 = Math.max(0, ry);
+  const cw = Math.min(ctx.canvas.width, rx + w) - x0,
+    ch = Math.min(ctx.canvas.height, ry + h) - y0;
+  if (cw <= 0 || ch <= 0) return;
 
   const tmp = document.createElement('canvas');
-  tmp.width = w;
-  tmp.height = h;
+  tmp.width = cw;
+  tmp.height = ch;
   const tctx = tmp.getContext('2d', { willReadFrequently: true })!;
 
   for (const la of active) {
     tctx.globalCompositeOperation = 'copy';
-    tctx.drawImage(ctx.canvas, rx, ry, w, h, 0, 0, w, h);
+    tctx.drawImage(ctx.canvas, x0, y0, cw, ch, 0, 0, cw, ch);
     tctx.globalCompositeOperation = 'source-over';
-    applyPixelAdjustments(tctx, toAdjustments(la.adj), flatCurves);
+    applyPixelAdjustments(tctx, toAdjustments(la.adj), flatCurves, undefined, undefined, undefined, undefined, w);
     tctx.globalCompositeOperation = 'destination-in';
-    tctx.drawImage(renderMask(la, w, h), 0, 0);
+    tctx.drawImage(renderMask(la, w, h), rx - x0, ry - y0);
     tctx.globalCompositeOperation = 'source-over';
     ctx.save();
     ctx.globalAlpha = Math.min(1, la.amount / 100);
-    ctx.drawImage(tmp, rx, ry);
+    ctx.drawImage(tmp, x0, y0);
     ctx.restore();
   }
 }

@@ -380,7 +380,7 @@ export function installGrabActions(ctx: GrabContext) {
   /** Harmonize (AI): match the object's light and colour to the scene, plus its cast shadow. */
   studio.harmonizeGrabbed = async () => {
     const layer = ctx.movableLayer();
-    if (!layer || grabAiBusy || !studio.getNativeExportDataUrl) return;
+    if (!layer || grabAiBusy || !studio.exportImage) return;
     if (!studio.canMakePictures) {
       studio.showToast('Harmonize needs an image model (Preferences)', 'info', 2600);
       return;
@@ -394,7 +394,7 @@ export function installGrabActions(ctx: GrabContext) {
       const plain = { ...layer, tone: null, shadowUrl: null, frontUrl: null };
       studio.updateLayer(layer.id, { tone: null, shadowUrl: null, frontUrl: null });
       await new Promise((r) => requestAnimationFrame(() => r(null)));
-      const exp = studio.getNativeExportDataUrl({ noCrop: true, mime: 'image/png' });
+      const exp = await studio.exportImage({ noCrop: true, mime: 'image/png' });
       const sceneImg = new Image();
       sceneImg.src = exp.dataUrl;
       await sceneImg.decode();

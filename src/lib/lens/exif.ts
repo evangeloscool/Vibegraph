@@ -2,6 +2,7 @@
  * Minimal EXIF reader for lens corrections: camera, lens and focal length from JPEG (APP1)
  * and TIFF files. Never throws; returns null when there's nothing useful.
  */
+import { urlTag } from '../selection/maskMath';
 interface PhotoMeta {
   make?: string;
   model?: string;
@@ -60,13 +61,13 @@ function readTiff(v: DataView, base: number): PhotoMeta | null {
 }
 
 const metaByImage = new Map<string, PhotoMeta | null>();
-/** Remembers a photo's EXIF by its image URL (survives switching documents). */
+/** Remembers a photo's EXIF by its image URL's fingerprint, not the whole picture (survives switching documents). */
 export function rememberPhotoMeta(imageUrl: string, meta: PhotoMeta | null) {
   if (metaByImage.size > 50) metaByImage.delete(metaByImage.keys().next().value!);
-  metaByImage.set(imageUrl, meta);
+  metaByImage.set(urlTag(imageUrl), meta);
 }
 export function photoMetaFor(imageUrl: string | null | undefined): PhotoMeta | null {
-  return imageUrl ? (metaByImage.get(imageUrl) ?? null) : null;
+  return imageUrl ? (metaByImage.get(urlTag(imageUrl)) ?? null) : null;
 }
 
 export function readPhotoMeta(buf: ArrayBuffer): PhotoMeta | null {

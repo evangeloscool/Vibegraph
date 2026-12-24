@@ -51,12 +51,20 @@ fn develop_raw_parts(bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32, Vec<u16>), St
 
     let dim = developed.dim();
     let (w, h) = (dim.w as u32, dim.h as u32);
-    // Gentle S-curve so the starting point looks like a camera JPEG rather than flat linear data
-    let tone = |v: f32| -> u16 {
-        let x = v.clamp(0.0, 1.0);
-        let s = x * x * (3.0 - 2.0 * x);
-        ((x * 0.72 + s * 0.28) * 65535.0 + 0.5) as u16
+    let lift = match &developed {
+        Intermediate::Monochrome(px) => lift_to_preview(&src, px.data.iter().copied(), px.data.len()),
+        Intermediate::ThreeColor(px) => {
+            lift_to_preview(&src, px.data.iter().map(|p| luma(p[0], p[1], p[2])), px.data.len())
+        }
+        Intermediate::FourColor(px) => {
+            lift_to_preview(&src, px.data.iter().map(|p| luma(p[0], p[1], p[2])), px.data.len())
+        }
     };
+    // One entry per 16-bit step: working it out for every pixel would take seconds
+    let tones: Vec<u16> = (0..=65535)
+        .map(|i| (starting_tone(i as f32 / 65535.0, lift) * 65535.0 + 0.5) as u16)
+        .collect();
+    let tone = |v: f32| tones[(v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize];
     let mut rgb: Vec<u16> = Vec::with_capacity((w * h * 3) as usize);
     match developed {
         Intermediate::Monochrome(px) => {
@@ -95,6 +103,84 @@ fn develop_raw_parts(bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32, Vec<u16>), St
     Ok((out, ow, oh, hi))
 }
 
+fn luma(r: f32, g: f32, b: f32) -> f32 {
+    0.299 * r + 0.587 * g + 0.114 * b
+}
+
+/// The look a RAW photo opens with: brightened by `lift` (1 = as exposed) without burning out the
+/// highlights, then a gentle S-curve, so it resembles a camera JPEG rather than flat linear data.
+fn starting_tone(v: f32, lift: f32) -> f32 {
+    let mut x = v.clamp(0.0, 1.0);
+    if lift > 1.0 {
+        let light = x.powf(2.2);
+        x = (lift * light / (1.0 + (lift - 1.0) * light)).powf(1.0 / 2.2);
+    }
+    let s = x * x * (3.0 - 2.0 * x);
+    x * 0.72 + s * 0.28
+}
+
+/// How much brighter the camera itself shows the photo. Cameras and phones often expose darker on
+/// purpose and brighten the JPEG; the preview stored in the file says by how much. 1 when there is none.
+fn lift_to_preview(src: &RawSource, developed: impl Iterator<Item = f32>, count: usize) -> f32 {
+    let Some(preview) = camera_preview(src) else {
+        return 1.0;
+    };
+    let shown = preview.thumbnail(400, 400).to_rgb8();
+    let shown = shown
+        .pixels()
+        .map(|p| luma(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0)
+        .collect();
+    let ours = developed.step_by((count / 160_000).max(1)).collect();
+    matching_lift(steps_of_brightness(ours), steps_of_brightness(shown))
+}
+
+/// The brightness below which 10 %, 20 %, ... 90 % of the picture lies.
+fn steps_of_brightness(mut v: Vec<f32>) -> Vec<f32> {
+    v.retain(|x| x.is_finite());
+    v.sort_by(f32::total_cmp);
+    if v.is_empty() {
+        return v;
+    }
+    (1..10).map(|i| v[(v.len() - 1) * i / 10]).collect()
+}
+
+/// The lift that brings `ours` closest to `shown`; a difference too small to see is left alone.
+fn matching_lift(ours: Vec<f32>, shown: Vec<f32>) -> f32 {
+    if ours.is_empty() || ours.len() != shown.len() {
+        return 1.0;
+    }
+    let off = |lift: f32| -> f32 {
+        let sum: f32 = ours
+            .iter()
+            .zip(&shown)
+            .map(|(o, s)| (starting_tone(*o, lift) - s).abs())
+            .sum();
+        sum / ours.len() as f32
+    };
+    let as_exposed = off(1.0);
+    let (best, left) = (0..=60)
+        .map(|i| 1.0 + i as f32 * 0.1)
+        .map(|lift| (lift, off(lift)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((1.0, as_exposed));
+    if as_exposed - left < 0.01 {
+        1.0
+    } else {
+        best
+    }
+}
+
+/// The picture the camera stored in the file, not turned upright yet.
+fn camera_preview(src: &RawSource) -> Option<DynamicImage> {
+    let params = RawDecodeParams::default();
+    let decoder = rawler::get_decoder(src).ok()?;
+    decoder
+        .preview_image(src, &params)
+        .ok()
+        .flatten()
+        .or_else(|| decoder.thumbnail_image(src, &params).ok().flatten())
+}
+
 /// Small JPEG thumbnail of a RAW file (raw IPC body), for the filmstrip. Uses the preview JPEG the
 /// camera embedded in the file (milliseconds); only falls back to a full develop when there is none.
 #[tauri::command]
@@ -113,12 +199,7 @@ fn raw_thumbnail_jpeg(bytes: Vec<u8>, size: u32) -> Result<Vec<u8>, String> {
     let src = RawSource::new_from_slice(&bytes);
     let params = RawDecodeParams::default();
     let decoder = rawler::get_decoder(&src).map_err(|e| format!("Unsupported RAW file: {e}"))?;
-    let embedded = decoder
-        .preview_image(&src, &params)
-        .ok()
-        .flatten()
-        .or_else(|| decoder.thumbnail_image(&src, &params).ok().flatten());
-    let img = match embedded {
+    let img = match camera_preview(&src) {
         Some(img) => {
             let orientation = decoder
                 .raw_metadata(&src, &params)
@@ -160,6 +241,43 @@ fn upright(img: DynamicImage, orientation: Orientation) -> DynamicImage {
 
 #[cfg(test)]
 mod tests {
+    use super::{matching_lift, starting_tone, steps_of_brightness};
+
+    fn scene() -> Vec<f32> {
+        (0..1000).map(|i| (i as f32 / 999.0).powi(2) * 0.8).collect()
+    }
+
+    #[test]
+    fn a_photo_the_camera_brightened_is_brightened_as_much() {
+        let shown = scene().iter().map(|v| starting_tone(*v, 3.0)).collect();
+        let lift = matching_lift(steps_of_brightness(scene()), steps_of_brightness(shown));
+        assert!((lift - 3.0).abs() < 0.11, "{lift}");
+    }
+
+    #[test]
+    fn a_photo_the_camera_shows_as_exposed_or_darker_stays() {
+        let same = scene().iter().map(|v| starting_tone(*v, 1.0)).collect();
+        assert_eq!(
+            matching_lift(steps_of_brightness(scene()), steps_of_brightness(same)),
+            1.0
+        );
+        let darker = scene().iter().map(|v| v * 0.5).collect();
+        assert_eq!(
+            matching_lift(steps_of_brightness(scene()), steps_of_brightness(darker)),
+            1.0
+        );
+        assert_eq!(matching_lift(steps_of_brightness(scene()), vec![]), 1.0);
+    }
+
+    #[test]
+    fn brightening_keeps_black_white_and_the_order_of_tones() {
+        for lift in [1.0, 2.0, 7.0] {
+            let tones: Vec<f32> = (0..=1000).map(|i| starting_tone(i as f32 / 1000.0, lift)).collect();
+            assert!(tones[0] == 0.0 && (tones[1000] - 1.0).abs() < 1e-5);
+            assert!(tones.windows(2).all(|t| t[1] >= t[0]));
+        }
+    }
+
     /// Develops every RAW file in $VIBEGRAPH_RAW_SAMPLES and writes `<name>.png` next to it.
     /// Run with: VIBEGRAPH_RAW_SAMPLES=path cargo test raw_samples -- --ignored --nocapture
     #[test]

@@ -63,9 +63,7 @@ type Pixels = Awaited<ReturnType<typeof readLayer>>;
 async function subjectMask(p: Pixels, subject: string, stale: () => boolean, removing: boolean) {
   const box = { x0: 0.02, y0: 0.02, x1: 0.98, y1: 0.98 };
   const loc = subject
-    ? await requestLocation(subject, 'background', p.crop.toDataURL('image/jpeg', 0.92), undefined, 'sam').catch(
-        () => null,
-      )
+    ? await requestLocation(subject, 'background', p.crop.toDataURL('image/jpeg', 0.92), 'sam').catch(() => null)
     : null;
   if (stale()) throw Error('Layer changed.');
   const missing = subject && !loc?.points.length;

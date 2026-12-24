@@ -22,7 +22,7 @@ import { studio } from '../studio.svelte';
 import { aiCursor } from './aiCursor.svelte';
 import { readBox, readPoints } from './maskFrame';
 import { candidateContainsPoint } from './maskCandidates';
-import type { ToolExecContext, ToolExecResult } from './studioTools';
+import type { ToolExecContext, ToolExecResult } from './tools/types';
 import type { EdgeTamMaskCandidate } from '../selection/edgeTam';
 
 type Help = {

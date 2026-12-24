@@ -12,8 +12,9 @@
  */
 import { makeCanvas } from '../util/canvas';
 import { studio, type StudioLayer, type ToneControlKey } from '../studio.svelte';
-import { getFilterDef, resolveParams, type FilterInstance } from '../effects/filters';
-import { effectOnLayer, isDraft, toneOnLayer, type ToneValues } from './layerEffects';
+import { getFilterDef, resolveParams, runEffect, type FilterInstance } from '../effects/filters';
+import { runStackInWorker } from '../effects/stackWorker';
+import { effectOnLayer, isDraft, toneOnLayer, type Steps, type ToneValues } from './layerEffects';
 import { descendants } from './layerStack';
 
 export type SmartFilterKind =
@@ -75,7 +76,7 @@ export const filtersKey = (fs?: SmartFilter[]) =>
 // ---------------------------------------------------------------------------
 
 type Src = HTMLImageElement | HTMLCanvasElement;
-const cache = new Map<string, HTMLCanvasElement>();
+const cache = new Map<string, { canvas: HTMLCanvasElement; used: number }>();
 const ids = new WeakMap<object, number>();
 let nextId = 1;
 const srcId = (s: Src) => {
@@ -84,27 +85,128 @@ const srcId = (s: Src) => {
   return v;
 };
 
+function cached(key: string): HTMLCanvasElement | undefined {
+  const hit = cache.get(key);
+  if (!hit) return undefined;
+  hit.used = performance.now();
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit.canvas;
+}
+function keep(key: string, canvas: HTMLCanvasElement) {
+  cache.set(key, { canvas, used: performance.now() });
+  // Never one that is being drawn: with many filtered layers they would push each other out forever
+  for (const [k, v] of cache) {
+    if (cache.size <= 8 || performance.now() - v.used < 3000) break;
+    cache.delete(k);
+  }
+}
+
+const sizeOf = (src: Src) => ({
+  w: (src as HTMLImageElement).naturalWidth || src.width,
+  h: (src as HTMLImageElement).naturalHeight || src.height,
+});
+const keyOf = (src: Src, on: SmartFilter[]) => {
+  const { w, h } = sizeOf(src);
+  return `${srcId(src)}|${w}x${h}|${filtersKey(on)}`;
+};
+
 /** The layer picture with its smart filters applied (cached), or the picture itself if none are on. */
 export function applySmartFilters(src: Src, fs: SmartFilter[] | undefined): Src {
   const on = (fs ?? []).filter((f) => f.on);
-  if (!on.length) return src;
-  const w = (src as HTMLImageElement).naturalWidth || src.width;
-  const h = (src as HTMLImageElement).naturalHeight || src.height;
-  if (!w || !h) return src;
-  const key = `${srcId(src)}|${w}x${h}|${filtersKey(on)}`;
-  const hit = cache.get(key);
-  if (hit) {
-    cache.delete(key);
-    cache.set(key, hit);
-    return hit;
+  const { w, h } = sizeOf(src);
+  if (!on.length || !w || !h) return src;
+  const key = keyOf(src, on);
+  const hit = cached(key);
+  if (hit) return hit;
+  const steps = filterSteps(src, on, isDraft());
+  let step = steps.next();
+  while (!step.done) {
+    const { data, w, h, fx, scale } = step.value;
+    step = steps.next(runEffect(data, w, h, fx, scale));
   }
+  keep(key, step.value);
+  return step.value;
+}
+
+// On screen, effects on a big layer run in a worker. Until one is done, the layer shows its last result.
+
+/** Smaller layers are done before anyone notices. */
+const BIG = 600_000;
+/** What is being worked out for a picture, and what to do next: only the newest wish counts. */
+const working = new WeakMap<Src, { key: string; next: { key: string; on: SmartFilter[] } | null }>();
+const last = new WeakMap<Src, HTMLCanvasElement>();
+let idle: (() => void)[] = [];
+
+/** Resolves when no layer is waiting for its effects. */
+export const layerEffectsDone = () =>
+  studio.layerEffectsWaiting ? new Promise<void>((r) => idle.push(r)) : Promise.resolve();
+
+/**
+ * Like applySmartFilters, but never holds up the screen for a slow effect. `key` says what the picture
+ * shows, for caches further on. The canvas is drawn again when the real one is ready.
+ */
+export function smartFiltersForScreen(src: Src, fs: SmartFilter[] | undefined): { picture: Src; key: string } {
+  const on = (fs ?? []).filter((f) => f.on);
+  const { w, h } = sizeOf(src);
+  const slow = on.some((f) => f.kind === 'effect') && w * h > BIG && !isDraft();
+  if (!slow) {
+    const picture = applySmartFilters(src, fs);
+    if (picture instanceof HTMLCanvasElement && picture !== src) last.set(src, picture);
+    return { picture, key: filtersKey(fs) };
+  }
+  const key = keyOf(src, on);
+  const hit = cached(key);
+  if (hit) {
+    last.set(src, hit);
+    return { picture: hit, key: filtersKey(fs) };
+  }
+  const now = working.get(src);
+  if (now) now.next = now.key === key ? null : { key, on };
+  else void work(src, key, on);
+  return { picture: last.get(src) ?? src, key: `${filtersKey(fs)}|waiting${studio.layerEffectsReady}` };
+}
+
+async function work(src: Src, key: string, on: SmartFilter[]) {
+  const state = { key, next: null as { key: string; on: SmartFilter[] } | null };
+  working.set(src, state);
+  studio.layerEffectsWaiting += 1;
+  await new Promise((r) => setTimeout(r)); // let this frame finish first
+  const steps = filterSteps(src, on, false);
+  try {
+    let step = steps.next();
+    while (!step.done) {
+      const { data, w, h, fx, scale } = step.value;
+      const whole: FilterInstance = { ...fx, target: 'photo', objectId: null };
+      step = steps.next(await runStackInWorker(data, w, h, [whole], scale));
+    }
+    keep(key, step.value);
+  } catch (err) {
+    // Without a worker it still works, only slower
+    console.warn('Effect in the background failed', err);
+    applySmartFilters(src, on);
+  }
+  const canvas = cached(key);
+  if (canvas) last.set(src, canvas);
+  working.delete(src);
+  if (state.next) void work(src, state.next.key, state.next.on);
+  studio.layerEffectsWaiting -= 1;
+  studio.layerEffectsReady += 1;
+  if (!studio.layerEffectsWaiting) {
+    for (const r of idle) r();
+    idle = [];
+  }
+}
+
+function* filterSteps(src: Src, on: SmartFilter[], draft: boolean): Steps<HTMLCanvasElement> {
+  const { w, h } = sizeOf(src);
   const short = Math.min(w, h);
   let cur = makeCanvas(w, h);
   cur.getContext('2d')!.drawImage(src, 0, 0, w, h);
   for (const f of on) {
     if (f.kind === 'effect' || f.kind === 'tone') {
-      if (f.fx) cur = effectOnLayer(cur, { ...f.fx, opacity: f.amount });
-      else if (f.tone) cur = toneOnLayer(cur, f.tone, f.amount);
+      if (f.fx) cur = yield* effectOnLayer(cur, { ...f.fx, opacity: f.amount }, draft);
+      else if (f.tone) cur = yield* toneOnLayer(cur, f.tone, f.amount, draft);
       continue;
     }
     const next = makeCanvas(w, h);
@@ -186,8 +288,6 @@ export function applySmartFilters(src: Src, fs: SmartFilter[] | undefined): Src 
     }
     cur = next;
   }
-  cache.set(key, cur);
-  if (cache.size > 8) cache.delete(cache.keys().next().value!);
   return cur;
 }
 

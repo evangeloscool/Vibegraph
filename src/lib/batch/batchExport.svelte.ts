@@ -128,7 +128,7 @@ export async function runBatchExport(ids: string[], opts: BatchExportOptions): P
         await canvasReady();
         const name = exportName(it.name, opts.suffix, opts.format);
         if (opts.format === 'image/png16' || opts.format === 'image/tiff') {
-          const r = studio.getNativeExportDataUrl?.({ scaleMode: opts.size, profile: opts.profile, bits16: true });
+          const r = await studio.exportImage?.({ scaleMode: opts.size, profile: opts.profile, bits16: true });
           if (!r?.rgb16) throw new Error('render failed');
           convertRgb16(r.rgb16, opts.profile ?? 'srgb');
           const blob =
@@ -137,7 +137,7 @@ export async function runBatchExport(ids: string[], opts: BatchExportOptions): P
               : await encodePng16(r.rgb16, r.width, r.height, opts.profile ?? 'srgb');
           batchExport.written.push(await save(blob, name, opts.dir));
         } else {
-          const r = studio.getNativeExportDataUrl?.({
+          const r = await studio.exportImage?.({
             mime: opts.format,
             quality: opts.quality,
             scaleMode: opts.size,

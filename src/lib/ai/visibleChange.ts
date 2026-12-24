@@ -10,6 +10,7 @@ export type Look = { w: number; h: number; data: Uint8ClampedArray; scope: Uint8
 
 /** Tools that are supposed to alter the picture. */
 export const VISUAL = new Set([
+  'apply_look',
   'edit_selected_mask',
   'fill_color',
   'adjustment_layer',
@@ -36,7 +37,8 @@ export const VISUAL = new Set([
 /** The picture as it is now, small. `scope` marks the selection when one is active. */
 export async function takeLook(): Promise<Look | null> {
   try {
-    for (let i = 0; i < 25 && !studio.exportReady(); i++) await new Promise((r) => setTimeout(r, 80));
+    for (let i = 0; i < (studio.layerEffectsWaiting ? 150 : 25) && !studio.exportReady(); i++)
+      await new Promise((r) => setTimeout(r, 80));
     const url = studio.getCanvasDataUrl?.('image/png', 1, 1);
     if (!url) return null;
     const img = new Image();

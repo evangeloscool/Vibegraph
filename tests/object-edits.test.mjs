@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { hasTool, toolSource } from './toolSource.mjs';
 
 async function load(entry, stub) {
   const { outputFiles } = await build({
@@ -88,20 +89,19 @@ test('what the mask missed goes too, but not changes further away', () => {
 });
 
 test('the agent is told to remove and add with the right tools', () => {
-  const tools = readFileSync('src/lib/ai/studioTools.ts', 'utf8');
-  for (const name of ['remove_object', 'add_object'])
-    assert.ok(tools.includes(`case '${name}'`) && new RegExp(`^   ${name}$`, 'm').test(tools), name);
-  const agent = readFileSync('src/lib/ai/studioAgent.ts', 'utf8');
+  const tools = toolSource();
+  for (const name of ['remove_object', 'add_object']) assert.ok(hasTool(tools, name), name);
+  const agent = readFileSync('src/lib/ai/agent/prompt.ts', 'utf8');
   assert.match(agent, /REMOVE something .*remove_object/);
   assert.match(agent, /ADD something new.*add_object/);
 });
 
 test('the agent can put effects and light on one layer, and knows which layer is in hand', () => {
-  const tools = readFileSync('src/lib/ai/studioTools.ts', 'utf8');
-  assert.ok(tools.includes("case 'adjust_layer'") && /^ {3}adjust_layer$/m.test(tools));
+  const tools = toolSource();
+  assert.ok(hasTool(tools, 'adjust_layer'));
   assert.match(tools, /"photo"\|"object"\|"background"\|"layer", layerId/);
   assert.match(tools, /layerInHand:/);
-  assert.match(readFileSync('src/lib/ai/studioAgent.ts', 'utf8'), /layerInHand is the layer the user picked/);
+  assert.match(readFileSync('src/lib/ai/agent/prompt.ts', 'utf8'), /layerInHand is the layer the user picked/);
 });
 
 const store = (globalThis.copyFixture = {

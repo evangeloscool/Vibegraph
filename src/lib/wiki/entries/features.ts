@@ -16,7 +16,7 @@ import { contentAwareFill, refineAlphaBuffer } from '../../selection/maskOps';
 import type { DecodedMask } from '../../selection/maskOverlay';
 import { defaultObjectEdit, type ObjectLocalEdit, type SceneObject } from '../../selection/sceneObjects';
 import { defaultAdjustments, defaultColorWheels, defaultCurves, defaultHslMixer, studio } from '../../studio.svelte';
-import type { WikiEntry, WikiGroup } from '../types';
+import type { WikiEntry } from '../types';
 import {
   canvasFor,
   contextFrom,
@@ -26,52 +26,6 @@ import {
   renderAdjustments,
   type PreviewKit,
 } from '../previewKit';
-
-export const FEATURE_GROUPS: WikiGroup[] = [
-  {
-    id: 'grading',
-    section: 'features',
-    label: 'Colour Grading',
-    accent: '#f472b6',
-    intro: 'Fine colour control beyond the basic sliders: per-colour mixing, split toning and hand-drawn curves.',
-  },
-  {
-    id: 'framing',
-    section: 'features',
-    label: 'Framing, Text & Scenes',
-    accent: '#94a3b8',
-    intro: 'Change the frame around the photo: crop and straighten it, add a title, or place it in a scene.',
-  },
-  {
-    id: 'select',
-    section: 'features',
-    label: 'Selection',
-    accent: '#2680eb',
-    intro: 'Pick what to edit. Selections feed the object effects, cut-outs and removal tools.',
-  },
-  {
-    id: 'objects',
-    section: 'features',
-    label: 'Object Effects',
-    accent: '#14b8a6',
-    intro: 'Edits that follow the outline of a selected object, so only that object changes.',
-  },
-  {
-    id: 'cutremove',
-    section: 'features',
-    label: 'Cut-out & Remove',
-    accent: '#f97316',
-    intro: 'Lift objects out of the photo, move them, or remove them and fill the gap. These work offline.',
-  },
-  {
-    id: 'layersai',
-    section: 'features',
-    label: 'Layers & AI',
-    accent: '#c084fc',
-    intro:
-      'Stack edits as layers and blend them, or describe a change and let the AI make it (needs an API key in Settings).',
-  },
-];
 
 // ---------------------------------------------------------------------------
 // Preview helpers
@@ -351,6 +305,7 @@ export function featureEntries(): WikiEntry[] {
     // --- Colour grading ---
     entry({
       id: 'feature:hsl',
+      covers: ['panel:colorlab'],
       name: 'HSL Colour Mixer',
       group: 'grading',
       summary:
@@ -403,6 +358,7 @@ export function featureEntries(): WikiEntry[] {
     }),
     entry({
       id: 'feature:curves',
+      covers: ['panel:curves'],
       name: 'Custom Curves',
       group: 'grading',
       summary:
@@ -454,7 +410,7 @@ export function featureEntries(): WikiEntry[] {
       previewNote: 'Auto Tone on the sample',
       render: (src) => {
         const hist = computeHistogram(contextFrom(src));
-        const adj = autoToneAdjustments({ ...defaultAdjustments(), vignette: 0 }, hist);
+        const adj = autoToneAdjustments(defaultAdjustments(), hist);
         return renderAdjustments(src, adj);
       },
       useLabel: 'Run Auto Tone',
@@ -467,6 +423,14 @@ export function featureEntries(): WikiEntry[] {
     // --- Framing, text & scenes ---
     entry({
       id: 'feature:crop',
+      covers: [
+        'tool:crop',
+        'panel:crop',
+        'menu:Rotate 90° Clockwise',
+        'menu:Rotate 90° Counterclockwise',
+        'menu:Flip Horizontal',
+        'menu:Flip Vertical',
+      ],
       name: 'Crop & Straighten',
       group: 'framing',
       summary:
@@ -498,6 +462,7 @@ export function featureEntries(): WikiEntry[] {
     }),
     entry({
       id: 'feature:title',
+      covers: ['tool:text', 'panel:typography', 'side:text', 'menu:Text'],
       name: 'Text',
       group: 'framing',
       summary:
@@ -530,6 +495,7 @@ export function featureEntries(): WikiEntry[] {
     }),
     entry({
       id: 'feature:backdrop',
+      covers: ['panel:backdrop'],
       name: 'Backdrop Scenes',
       group: 'framing',
       summary:
@@ -551,6 +517,7 @@ export function featureEntries(): WikiEntry[] {
     // --- Selection ---
     entry({
       id: 'feature:select',
+      covers: ['tool:select'],
       name: 'Click & Box Select',
       group: 'select',
       summary:
@@ -577,6 +544,7 @@ export function featureEntries(): WikiEntry[] {
     }),
     entry({
       id: 'feature:maskbrush',
+      covers: ['panel:inpaint'],
       name: 'Mask Brush',
       group: 'select',
       summary:
@@ -601,6 +569,7 @@ export function featureEntries(): WikiEntry[] {
     }),
     entry({
       id: 'feature:eyedropper',
+      covers: ['tool:eyedropper'],
       name: 'Eyedropper',
       group: 'select',
       summary: 'Click any pixel to read its colour as hex, RGB and HSL. The hex code is copied to the clipboard.',

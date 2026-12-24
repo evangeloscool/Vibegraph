@@ -11,13 +11,16 @@ import { isPsdFile } from '../io/psd';
 import { untrack } from 'svelte';
 import { invoke } from '@tauri-apps/api/core';
 import { aiCursor } from '../ai/aiCursor.svelte';
+import { chat } from '../ai/chat.svelte';
 import { stepPlanner } from '../ai/stepPlanner.svelte';
 import { isTauriRuntime } from '../ai/runtime';
 import {
   closeActiveDocument,
   openImageFile,
+  readProjectFile,
   restoreProject,
   snapshotProject,
+  type OpenedProject,
   type VibegraphProjectFile,
 } from '../io/projectFile';
 import { placeLayersOnCanvas } from '../canvas/documentResize';
@@ -51,6 +54,8 @@ interface FilmItem {
   view?: { zoom: number; panX: number; panY: number };
   /** History position when it was last saved (or opened): differs = unsaved changes. */
   savedSig?: string | null;
+  /** Settings pasted on while another photo was open, since it was last saved: no history step shows them. */
+  pasted?: number;
   /** The sidebar as it was, for coming back to this tab. */
   source?: string;
   focus?: { object: string | null; layer: string | null; text: string | null };
@@ -145,6 +150,7 @@ export const docSig = () => sigOf(studio.history, studio.activeHistoryIndex);
 
 /** Unsaved changes since it was opened or last saved. */
 export function isDirty(it: FilmItem): boolean {
+  if (it.pasted) return true;
   if (it.savedSig == null) return false;
   if (it.id === filmstrip.activeId) {
     if (studio.history.length <= 1 && studio.activeHistoryIndex <= 0) return false;
@@ -153,10 +159,26 @@ export function isDirty(it: FilmItem): boolean {
   return it.doc ? sigOf(it.doc.history, it.doc.activeHistoryIndex) !== it.savedSig : false;
 }
 
+export const unsavedDocuments = () => filmstrip.items.filter(isDirty);
+
+/** Changes whenever there is something new to save in a document. */
+export const documentSig = (it: FilmItem) =>
+  `${it.id === filmstrip.activeId ? docSig() : sigOf(it.doc?.history, it.doc?.activeHistoryIndex)}|${it.pasted ?? 0}`;
+
+/** Settings were put on a photo that isn't open. */
+export function markPasted(it: FilmItem) {
+  it.pasted = (it.pasted ?? 0) + 1;
+  it.thumbStale = true;
+  it.edited = true;
+}
+
 /** The open document was just saved (.vibegraph or .psd). */
 function markActiveSaved() {
   const it = item(filmstrip.activeId);
-  if (it) it.savedSig = docSig();
+  if (it) {
+    it.savedSig = docSig();
+    it.pasted = 0;
+  }
 }
 studio.markDocSaved = markActiveSaved;
 
@@ -221,36 +243,36 @@ export function registerCanvas() {
   filmstrip.selected = [id];
 }
 
+/** Adds a project as one more document, without opening it. Returns its id. */
+export function addDocument(project: OpenedProject, name: string, opts: { unsaved?: boolean } = {}): string {
+  const { sourceImageDataUrl, ...doc } = project;
+  const id = `p${nextId++}`;
+  filmstrip.items.push({
+    id,
+    name,
+    file: dataUrlToFile(sourceImageDataUrl, name),
+    raw: false,
+    thumb: null,
+    editedThumb: null,
+    thumbStale: false,
+    rating: 0,
+    flag: null,
+    doc,
+    source: sourceImageDataUrl,
+    edited: true,
+    savedSig: opts.unsaved ? '' : sigOf(doc.history, doc.activeHistoryIndex),
+    pasted: opts.unsaved ? 1 : 0,
+  });
+  thumbQueue.push(id);
+  void pumpThumbs();
+  return id;
+}
+
 /** Opens a .vibegraph project as one more document (the others stay open). */
 export async function addProject(file: File): Promise<void> {
   try {
-    const parsed = JSON.parse(await file.text()) as Partial<VibegraphProjectFile>;
-    if (
-      ((parsed?.app as string) !== 'vibegraph' && (parsed?.app as string) !== 'vibergraph') ||
-      typeof parsed.sourceImageDataUrl !== 'string'
-    )
-      throw new Error('Invalid .vibegraph project file');
-    const name = file.name || parsed.documentName || 'Untitled.vibegraph';
-    const { sourceImageDataUrl, ...doc } = parsed;
-    const it: FilmItem = {
-      id: `p${nextId++}`,
-      name,
-      file: dataUrlToFile(sourceImageDataUrl, name),
-      raw: false,
-      thumb: null,
-      editedThumb: null,
-      thumbStale: false,
-      rating: 0,
-      flag: null,
-      doc,
-      source: sourceImageDataUrl,
-      edited: true,
-      savedSig: sigOf(doc.history, doc.activeHistoryIndex),
-    };
-    filmstrip.items.push(it);
-    thumbQueue.push(it.id);
-    void pumpThumbs();
-    await openPhoto(it.id);
+    const project = await readProjectFile(file);
+    await openPhoto(addDocument(project, file.name || project.documentName || 'Untitled.vibegraph'));
   } catch (err) {
     studio.showToast(`Failed opening project: ${err instanceof Error ? err.message : String(err)}`, 'error', 3200);
   }
@@ -273,11 +295,6 @@ export async function newDocument(name: string, W: number, H: number, fill: stri
   }
   const base = (name.trim() || 'Untitled').replace(/\.[a-z0-9]+$/i, '');
   await addPhotos([new File([blob], `${base}.png`, { type: 'image/png' })]);
-  // A blank page stays the colour that was picked: no default vignette
-  if (studio.history.length === 1) {
-    studio.adjustments = { ...studio.adjustments, vignette: 0 };
-    studio.history[0].adjustments = { ...studio.history[0].adjustments, vignette: 0 };
-  }
 }
 
 /** Copies layers (groups bring their members) into another open document, centred at the same pixel size. */
@@ -324,6 +341,7 @@ function removePhoto(id: string) {
   for (const u of [it.thumb, it.editedThumb]) if (u?.startsWith('blob:')) URL.revokeObjectURL(u);
   filmstrip.selected = filmstrip.selected.filter((s) => s !== id);
   developed.delete(id);
+  chat.forget(id);
   if (filmstrip.activeId === id) {
     filmstrip.activeId = null;
     const next = filmstrip.items[Math.min(i, filmstrip.items.length - 1)];
@@ -438,6 +456,8 @@ async function saveActivePhoto(): Promise<void> {
 }
 
 let switchTail = Promise.resolve();
+/** Resolves once no photo is being opened. */
+export const settled = () => switchTail;
 export function openPhoto(id: string): Promise<void> {
   const operation = switchTail.then(() => switchPhoto(id));
   switchTail = operation.catch(() => {});
@@ -644,7 +664,7 @@ export function applySettings(settings: Settings, label: string): number {
       applyToOpen(s, label);
     } else {
       t.doc = { ...(t.doc ?? { app: 'vibegraph' }), ...s };
-      t.thumbStale = true;
+      markPasted(t);
     }
     t.edited = true;
   }
@@ -686,8 +706,7 @@ export function syncToSelected(): number {
   const settings = pick(filmstrip.syncGroups, snapshotProject(false));
   for (const t of others) {
     t.doc = { ...(t.doc ?? { app: 'vibegraph' }), ...clone(settings) };
-    t.thumbStale = true;
-    t.edited = true;
+    markPasted(t);
   }
   return others.length;
 }

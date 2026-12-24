@@ -253,11 +253,20 @@ function pyramidBlend(imgs: RGBA[], weights: Float32Array[], onP: Progress, p0: 
 }
 
 // ---------------------------------------------------------------------------
-// alignment (median threshold bitmaps, translation + optional scale)
+// alignment: median threshold bitmaps find roughly how the photos sit, then a least-squares fit
+// places them to a fraction of a pixel, with the slight rotation and zoom of a handheld shot
 // ---------------------------------------------------------------------------
 
 interface Sim {
   s: number;
+  tx: number;
+  ty: number;
+}
+
+/** Around the middle of the photo: u = a·x − b·y + tx, v = b·x + a·y + ty. */
+interface Place {
+  a: number;
+  b: number;
   tx: number;
   ty: number;
 }
@@ -340,7 +349,126 @@ function alignPair(ref: Float32Array, mov: Float32Array, w: number, h: number, s
   return best;
 }
 
-function warpSim(img: RGBA, t: Sim): RGBA {
+/** Detail only, at an even strength: the same for a dark and a bright shot, sharp or slightly out of focus. */
+function detail(g: Float32Array, w: number, h: number) {
+  const soft = boxBlur(boxBlur(g, w, h, 1), w, h, 1);
+  const mean = boxBlur(soft, w, h, 12);
+  const sq = new Float32Array(soft.length);
+  for (let i = 0; i < sq.length; i++) sq[i] = (soft[i] - mean[i]) ** 2;
+  const dev = boxBlur(sq, w, h, 12);
+  const d = new Float32Array(soft.length);
+  // burnt out and black parts say nothing about where the photo sits
+  for (let i = 0; i < d.length; i++)
+    d[i] = soft[i] > 0.985 || soft[i] < 0.012 ? NaN : (soft[i] - mean[i]) / Math.sqrt(dev[i] + 1e-4);
+  return d;
+}
+
+/** Improves `from` until the two photos' detail lies on top of each other. `cost`: what still differs. */
+function fitPlace(ref: Float32Array, mov: Float32Array, w: number, h: number, from: Place) {
+  const cx = w / 2,
+    cy = h / 2,
+    half = Math.max(w, h) / 2;
+  const step = w * h > 200000 ? 2 : 1;
+  const wanted = (w * h) / (step * step);
+
+  /** One look at the photos: the cost, and the normal equations for the next move. */
+  const look = (p: Place) => {
+    const A = new Float64Array(16),
+      g = new Float64Array(4),
+      J = new Float64Array(4);
+    let sum = 0,
+      n = 0;
+    for (let y = 1; y < h - 1; y += step)
+      for (let x = 1; x < w - 1; x += step) {
+        const r = ref[y * w + x];
+        if (r !== r) continue;
+        const X = x - cx,
+          Y = y - cy;
+        const u = p.a * X - p.b * Y + cx + p.tx,
+          v = p.b * X + p.a * Y + cy + p.ty;
+        if (u < 0 || v < 0 || u >= w - 1 || v >= h - 1) continue;
+        const x0 = Math.floor(u),
+          y0 = Math.floor(v),
+          fx = u - x0,
+          fy = v - y0,
+          i = y0 * w + x0;
+        const m00 = mov[i],
+          m01 = mov[i + 1],
+          m10 = mov[i + w],
+          m11 = mov[i + w + 1];
+        const top = m00 + (m01 - m00) * fx,
+          bottom = m10 + (m11 - m10) * fx;
+        const e = top + (bottom - top) * fy - r;
+        if (e !== e) continue;
+        const gx = (m01 - m00) * (1 - fy) + (m11 - m10) * fy,
+          gy = bottom - top;
+        const q = 1 / (1 + 4 * e * e); // things that moved count for little
+        sum += e * e * q;
+        n++;
+        J[0] = (gx * X + gy * Y) / half;
+        J[1] = (gy * X - gx * Y) / half;
+        J[2] = gx;
+        J[3] = gy;
+        for (let k = 0; k < 4; k++) {
+          g[k] += q * J[k] * e;
+          for (let l = k; l < 4; l++) A[k * 4 + l] += q * J[k] * J[l];
+        }
+      }
+    return { A, g, cost: n > wanted * 0.2 ? sum / n : Infinity };
+  };
+
+  let place = from,
+    at = look(place),
+    damp = 1e-3;
+  for (let round = 0; round < 25 && at.cost < Infinity; round++) {
+    const move = solve4(at.A, at.g, damp);
+    if (!move) break;
+    const next: Place = {
+      a: place.a - move[0] / half,
+      b: place.b - move[1] / half,
+      tx: place.tx - move[2],
+      ty: place.ty - move[3],
+    };
+    const there = look(next);
+    if (there.cost < at.cost) {
+      ((place = next), (at = there), (damp = Math.max(1e-6, damp / 5)));
+      if (Math.max(...move.map(Math.abs)) < 0.005) break;
+    } else if ((damp *= 10) > 1e3) break;
+  }
+  return { place, cost: at.cost };
+}
+
+/** (A + damping) · x = g for a symmetric 4×4 given by its upper half; null when it has no answer. */
+function solve4(A: Float64Array, g: Float64Array, damp: number): number[] | null {
+  const m = [0, 1, 2, 3].map((r) => [
+    ...[0, 1, 2, 3].map((c) => A[Math.min(r, c) * 4 + Math.max(r, c)] * (r === c ? 1 + damp : 1)),
+    g[r],
+  ]);
+  for (let c = 0; c < 4; c++) {
+    let p = c;
+    for (let r = c + 1; r < 4; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
+    if (Math.abs(m[p][c]) < 1e-9) return null;
+    [m[c], m[p]] = [m[p], m[c]];
+    for (let r = 0; r < 4; r++) {
+      if (r === c) continue;
+      const f = m[r][c] / m[c][c];
+      for (let k = c; k < 5; k++) m[r][k] -= f * m[c][k];
+    }
+  }
+  return m.map((row, r) => row[4] / row[r]);
+}
+
+/** The four corners of a photo, as this place moves them. */
+const cornersAt = (p: Place, w: number, h: number) =>
+  [-1, 1].flatMap((sx) =>
+    [-1, 1].map((sy) => {
+      const X = (sx * w) / 2,
+        Y = (sy * h) / 2;
+      return { X, Y, u: p.a * X - p.b * Y + p.tx, v: p.b * X + p.a * Y + p.ty };
+    }),
+  );
+
+function warpPlace(img: RGBA, p: Place): RGBA {
   const { w, h } = img;
   const out = new Uint8ClampedArray(w * h * 4);
   const px = new Float64Array(3);
@@ -348,9 +476,14 @@ function warpSim(img: RGBA, t: Sim): RGBA {
     cy = h / 2;
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      const sx = Math.min(w - 1, Math.max(0, t.s * (x - cx) + cx + t.tx));
-      const sy = Math.min(h - 1, Math.max(0, t.s * (y - cy) + cy + t.ty));
-      sample(img, sx, sy, px);
+      const X = x - cx,
+        Y = y - cy;
+      sample(
+        img,
+        Math.min(w - 1, Math.max(0, p.a * X - p.b * Y + cx + p.tx)),
+        Math.min(h - 1, Math.max(0, p.b * X + p.a * Y + cy + p.ty)),
+        px,
+      );
       const o = (y * w + x) * 4;
       out[o] = px[0];
       out[o + 1] = px[1];
@@ -368,15 +501,27 @@ function alignStack(imgs: RGBA[], scaleSearch: boolean, onP: Progress): { out: R
     ah = Math.max(8, Math.round(h * k));
   const grays = imgs.map((im) => resizeGray(toGray(im), w, h, aw, ah));
   const refI = Math.floor(imgs.length / 2);
+  const refDetail = detail(grays[refI], aw, ah);
   let crop = 0;
   const out = imgs.map((im, i) => {
     if (i === refI) return im;
     onP(`Lining up photo ${i + 1}`, 0.05 + (0.25 * i) / imgs.length);
-    const t = alignPair(grays[refI], grays[i], aw, ah, scaleSearch);
-    const full: Sim = { s: t.s, tx: t.tx * (w / aw), ty: t.ty * (h / ah) };
+    const rough = alignPair(grays[refI], grays[i], aw, ah, scaleSearch);
+    const mov = detail(grays[i], aw, ah);
+    // from the rough answer and from "not moved at all": whichever ends up closer
+    const fits = [
+      { a: rough.s, b: 0, tx: rough.tx, ty: rough.ty },
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    ].map((from) => fitPlace(refDetail, mov, aw, ah, from));
+    const best = fits[0].cost < fits[1].cost ? fits[0] : fits[1];
+    // too little in common to tell (nearly all burnt out): the rough answer is what there is
+    const p = best.cost < Infinity ? best.place : { a: rough.s, b: 0, tx: rough.tx, ty: rough.ty };
+    const full: Place = { a: p.a, b: p.b, tx: p.tx * (w / aw), ty: p.ty * (h / ah) };
+    const corners = cornersAt(full, w, h);
+    if (corners.every((c) => Math.hypot(c.u - c.X, c.v - c.Y) < 0.3)) return im;
     // how much of the border is filled by stretching edge pixels
-    crop = Math.max(crop, Math.abs(full.tx) / w + Math.abs(1 - t.s) / 2, Math.abs(full.ty) / h + Math.abs(1 - t.s) / 2);
-    return Math.abs(full.tx) < 0.25 && Math.abs(full.ty) < 0.25 && t.s === 1 ? im : warpSim(im, full);
+    for (const c of corners) crop = Math.max(crop, Math.abs(c.u) / w - 0.5, Math.abs(c.v) / h - 0.5);
+    return warpPlace(im, full);
   });
   return { out, crop };
 }

@@ -20,5 +20,6 @@ export function fitsScope(node: unknown, scope: PanelScope): boolean {
   if (typeName === 'ObjectScope') return props.targetId === scope.objectId;
   if (typeName === 'FilterTool') return props.target === 'object';
   if (typeName === 'ColorSwatchGrid' || typeName === 'ToolCatalog') return props.target === 'object';
-  return ['ObjectSlider', 'MaskReviewCard'].includes(typeName);
+  // Ideas change nothing by themselves
+  return ['ObjectSlider', 'MaskReviewCard', 'Recommendations'].includes(typeName);
 }

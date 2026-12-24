@@ -157,7 +157,7 @@ export function activeFilters(stack: FilterInstance[]): FilterInstance[] {
   return lens.length ? [...lens, ...on.filter((f) => f.tool !== LENS_TOOL_ID)] : on;
 }
 
-function stackSignature(stack: FilterInstance[]): string {
+export function stackSignature(stack: FilterInstance[]): string {
   return JSON.stringify(
     activeFilters(stack).map((f) => [
       f.tool,
@@ -171,17 +171,20 @@ function stackSignature(stack: FilterInstance[]): string {
   );
 }
 
-function sampleHash(d: Uint8ClampedArray): number {
+/** Every pixel counts: a small retouch must not get the result from before it. */
+export function pixelHash(d: Uint8ClampedArray): number {
   let h = 2166136261 >>> 0;
-  const px = d.length >> 2;
-  const step = Math.max(1, Math.floor(px / 4096));
-  for (let i = 0; i < px; i += step) {
-    const o = i << 2;
-    h = Math.imul(h ^ d[o], 16777619);
-    h = Math.imul(h ^ d[o + 1], 16777619);
-    h = Math.imul(h ^ d[o + 2], 16777619);
+  const px = new Uint32Array(d.buffer, d.byteOffset, d.length >> 2);
+  for (let i = 0; i < px.length; i++) {
+    h = Math.imul(h ^ px[i], 16777619);
+    h ^= h >>> 15; // high bytes reach the low bits
   }
   return h >>> 0;
+}
+
+/** Same key, same result of the stack. */
+export function stackKey(data: Uint8ClampedArray, w: number, h: number, stack: FilterInstance[], maskSig = ''): string {
+  return `${stackSignature(stack)}|${maskSig}|${w}x${h}|${pixelHash(data)}`;
 }
 
 interface ApplyStackOptions {
@@ -196,12 +199,12 @@ interface ApplyStackOptions {
   draft?: boolean;
 }
 
-function runStack(
+export function runStack(
   data: Uint8ClampedArray,
   w: number,
   h: number,
   stack: FilterInstance[],
-  opts: ApplyStackOptions,
+  opts: Pick<ApplyStackOptions, 'scale' | 'maskFor'>,
   scale: number,
 ): Uint8ClampedArray {
   let cur = data;
@@ -263,7 +266,7 @@ export function applyFilterStack(
   const draft = !!opts.draft && rw * rh > 160_000;
   let key = '';
   if (opts.cache) {
-    key = `${stackSignature(active)}|${opts.maskSig ?? ''}|${rw}x${rh}|${draft ? 'd' : 'f'}|${sampleHash(img.data)}`;
+    key = `${stackKey(img.data, rw, rh, active, opts.maskSig)}${draft ? '|draft' : ''}`;
     if (opts.cache.key === key && opts.cache.out) {
       ctx.putImageData(opts.cache.out, rx, ry);
       return;

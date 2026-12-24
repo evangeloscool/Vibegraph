@@ -47,25 +47,32 @@
     const mime = scope === 'cutout' || format === 'image/tiff' ? 'image/png' : format;
     previewUrl = '';
     if (scope === 'cutout' && !canCutout) return;
-    const res = studio.getNativeExportDataUrl?.({
+    const opts = {
       mime,
       quality: quality / 100,
       scaleMode,
       cutoutObjectId: scope === 'cutout' ? studio.selectedObjectId : null,
       profile,
-    });
-    if (res?.dataUrl) {
+    };
+    const [sixteen, plainTiff] = [is16, format === 'image/tiff' && !tiffCompress];
+    let stale = false;
+    // A moment's pause, so dragging the quality slider doesn't make a file for every step
+    const timer = setTimeout(async () => {
+      const res = await studio.exportImage?.(opts);
+      if (stale || !res?.dataUrl) return;
       previewUrl = res.dataUrl;
       outWidth = res.width;
       outHeight = res.height;
       const b64Len = res.dataUrl.length - (res.dataUrl.indexOf('base64,') + 7);
-      // Computed locally: reading estimatedBytes back here would make this effect depend on
-      // its own output and re-render the full-size export forever (froze the app on TIFF).
       let bytes = Math.max(0, Math.round((b64Len * 3) / 4));
       // 16-bit files are roughly twice an 8-bit PNG (uncompressed TIFF: 6 bytes a pixel)
-      if (is16) bytes = format === 'image/tiff' && !tiffCompress ? res.width * res.height * 6 : bytes * 2;
+      if (sixteen) bytes = plainTiff ? res.width * res.height * 6 : bytes * 2;
       estimatedBytes = bytes;
-    }
+    }, 120);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
   });
 
   function formatBytes(bytes: number): string {
@@ -102,7 +109,7 @@
       let data: Blob | string = previewUrl;
       let reduced = false;
       if (is16) {
-        const res = studio.getNativeExportDataUrl?.({ scaleMode, profile, bits16: true });
+        const res = await studio.exportImage?.({ scaleMode, profile, bits16: true });
         if (!res?.rgb16) throw new Error('Nothing to export');
         convertRgb16(res.rgb16, profile);
         reduced = !res.precise;
@@ -139,6 +146,8 @@
                 alt="Export preview"
                 style:background-color={scope === 'cutout' && matte !== 'checker' ? matte : 'transparent'}
               />
+            {:else}
+              <span role="status">Making the preview…</span>
             {/if}
           </div>
           <div class="meta">

@@ -1,6 +1,7 @@
 <script module lang="ts">
   import { z } from 'zod/v4';
   import type { PreviewKit } from '../wiki/previewKit';
+  import { urlTag } from '../selection/maskMath';
 
   export const schema = z.object({
     tools: z.array(z.string()).optional(),
@@ -8,12 +9,14 @@
   });
 
   type BaseThumb = { image: ImageData; dataUrl: string; kit: PreviewKit };
+  /** Both by the photo's fingerprint: its URL is the whole photo. */
   const thumbBaseCache = new Map<string, Promise<BaseThumb>>();
   const effectThumbCache = new Map<string, Promise<string | null>>();
   const THUMB_MAX_W = 360;
 
   function loadBaseThumb(url: string): Promise<BaseThumb> {
-    let p = thumbBaseCache.get(url);
+    const photo = urlTag(url);
+    let p = thumbBaseCache.get(photo);
     if (p) return p;
     p = new Promise<BaseThumb>((resolve, reject) => {
       const img = new Image();
@@ -40,8 +43,9 @@
       img.onerror = () => reject(new Error('Failed to load thumbnail image'));
       img.src = url;
     });
-    p.catch(() => thumbBaseCache.delete(url));
-    thumbBaseCache.set(url, p);
+    p.catch(() => thumbBaseCache.delete(photo));
+    if (thumbBaseCache.size > 12) thumbBaseCache.clear();
+    thumbBaseCache.set(photo, p);
     return p;
   }
 
@@ -59,7 +63,8 @@
   import { useMagicGrab } from '../grab/grabTool';
   import { studio } from '../studio.svelte';
   import { CATEGORY_META, FILTER_LIST, getFilterDef, type ToolCategory } from '../effects/filters';
-  import { wikiEntries, wikiEntry, type WikiEntry } from '../wiki';
+  import { groupOf, madeByAi, wikiEntries, wikiEntry, type WikiEntry } from '../wiki';
+  import { catalogueEntry } from '../wiki/forAi';
   import HalftoneText from '../components/controls/HalftoneText.svelte';
 
   let { props }: ComponentRenderProps<typeof schema> = $props();
@@ -88,7 +93,7 @@
   let activeCat = $state<ToolCategory | 'studio'>('blur');
 
   let recommended = $derived(
-    (props.tools ?? []).filter((id) => getFilterDef(id) || id.startsWith('panel:') || id.startsWith('util:')),
+    (props.tools ?? []).filter((id) => catalogueEntry(id) || id.startsWith('panel:') || id.startsWith('util:')),
   );
   let isFull = $derived(recommended.length === 0);
   let inStack = $derived(new Set(studio.filters.map((f) => f.tool)));
@@ -99,7 +104,7 @@
   let thumbUrls = $state<Record<string, string | null>>({});
 
   function findWikiEntryForTool(id: string): WikiEntry | undefined {
-    const direct = wikiEntry(`tool:${id}`);
+    const direct = catalogueEntry(id);
     if (direct) return direct;
     const raw = id.replace(/^panel:|^util:/, '');
     const feat = wikiEntry(`feature:${raw}`);
@@ -111,11 +116,11 @@
   function isAiOnly(id: string): boolean {
     if (/^(panel|util):/.test(id)) return id === 'panel:backdrop' || id === 'panel:inpaint';
     const entry = findWikiEntryForTool(id);
-    return !entry?.render || !!(entry.noPreview || entry.illustration);
+    return !!entry && madeByAi(entry);
   }
 
   async function renderEffectThumb(url: string, id: string): Promise<string | null> {
-    const cacheKey = `${url}|${id}`;
+    const cacheKey = `${urlTag(url)}|${id}`;
     let p = effectThumbCache.get(cacheKey);
     if (!p) {
       p = (async () => {
@@ -126,6 +131,7 @@
         return imageDataToUrl(out);
       })();
       p.catch(() => effectThumbCache.delete(cacheKey));
+      if (effectThumbCache.size > 300) effectThumbCache.clear();
       effectThumbCache.set(cacheKey, p);
     }
     return p;
@@ -189,6 +195,9 @@
   function labelFor(id: string): { name: string; hint: string; accent: string } {
     const def = getFilterDef(id);
     if (def) return { name: def.name, hint: def.summary, accent: CATEGORY_META[def.category].accent };
+    const page = catalogueEntry(id);
+    if (page)
+      return { name: page.name, hint: page.goodFor || page.summary, accent: groupOf(page.group)?.accent ?? '#8a8a8a' };
     const extra = [...PANELS, ...UTILS].find((p) => p.id === id);
     return { name: extra?.name ?? id, hint: extra?.hint ?? '', accent: '#8a8a8a' };
   }
@@ -211,7 +220,9 @@
       else if (u === 'grab') useMagicGrab();
       return;
     }
-    void studio.openTool?.(id, props.target ?? 'photo');
+    const effect = getFilterDef(id.replace(/^tool:/, ''));
+    if (effect) void studio.openTool?.(effect.id, props.target ?? 'photo');
+    else catalogueEntry(id)?.use();
   }
 </script>
 

@@ -25,12 +25,12 @@ export const LOOK_PRESETS: LookPreset[] = [
   {
     id: 'natural',
     name: 'Natural',
-    about: 'Resets the tone sliders to neutral with only a faint vignette. A clean starting point.',
+    about: 'Sets the tone sliders back to neutral: the photo as it was taken.',
     exposure: 0,
     contrast: 0,
     warmth: 0,
     saturation: 0,
-    vignette: 8,
+    vignette: 0,
     grain: 0,
   },
   {

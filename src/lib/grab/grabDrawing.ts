@@ -6,12 +6,13 @@
  */
 import { compositeStudioLayer } from '../render/canvasEngine';
 import { homeFactor, sameSpot, tonedCanvas } from './magicGrab';
+import type { PictureCache } from '../util/pictureCache';
 import type { StudioLayer } from '../studio.svelte';
 
 type Rect = { x: number; y: number; w: number; h: number };
 
 /** `layerImages` is the canvas's cache of loaded layer images (by URL). */
-export function createGrabDrawing(layerImages: Map<string, HTMLImageElement>) {
+export function createGrabDrawing(layerImages: PictureCache<HTMLImageElement>) {
   /** Harmonize: the object's colour transfer, applied once per image + tone and cached. */
   const tonedCache = new Map<string, HTMLCanvasElement>();
 

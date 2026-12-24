@@ -145,7 +145,7 @@
 {/if}
 
 <!-- Compact Cursor-Attached OpenUI Step Choice Bar -->
-{#if stepPlanner.activeProgram}
+{#if stepPlanner.activeProgram && !stepPlanner.activePrompt?.inChat}
   <div
     class="pointer-events-auto fixed z-[122]"
     style="left: {popoverPos.left}px; top: {popoverPos.top}px;"

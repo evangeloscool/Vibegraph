@@ -1,58 +1,7 @@
-import { build } from 'esbuild';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fixture, run } from './agentHarness.mjs';
 
-// Exercise the real decision loop with scripted model replies and no network access.
-const stubs = {
-  '../batch/filmstrip.svelte': 'export const filmstrip={selected:[]}',
-  '../studio.svelte': 'export const studio=globalThis.fixture',
-  '../layers/layerScope.svelte': 'export const layerScope={get layer(){return globalThis.fixture.picked??null;}}',
-  '../layers/smartObjects': 'export const layerEffect=()=>undefined',
-  './panels': `export const quickToolsProgram=()=>'';export const localLooks='fallback', validPanel=()=>true,
-    streamProgram=p=>globalThis.fixture.panel=p, generateOpenUIConsole=()=>{}, runPanelTurn=()=>{}`,
-  './aiCursor.svelte': `export const aiCursor={startRun:()=>({checkpoint:async()=>{}}),
-    clearTrail(){},setThought(){},endRun(){},finishSession(){}}`,
-  './runtime': 'export const isTauriRuntime=()=>true,stripDataUrlPrefix=x=>x,stripMarkdownFences=x=>x',
-  './steering': 'export const parseSuggestions=()=>[],steeringPrompt=""',
-  '@tauri-apps/api/core':
-    'export const invoke=async(_, {req})=>{globalThis.fixture.request=req;return JSON.stringify(globalThis.fixture.steps.shift())}',
-  '../openui/aiApply': 'export const suppressAiAutoApplyForNextRun=()=>{}',
-  '../selection/smartMaskRefine': 'export const renderRubylithMaskAuditUrl=async()=>""',
-  './studioTools': `export const STUDIO_TOOL_MANIFEST='',captureStudioState=()=>({}),isolatedPreview=async()=> 'layer-preview',
-    executeStudioTool=async (name,args)=>{globalThis.fixture.lastArgs=args;globalThis.fixture.tools.push(name);return {ok:true,summary:'done'}}`,
-};
-const { outputFiles } = await build({
-  entryPoints: ['src/lib/ai/studioAgent.ts'],
-  bundle: true,
-  format: 'esm',
-  write: false,
-  plugins: [
-    {
-      name: 'mock-io',
-      setup(b) {
-        b.onResolve({ filter: /.*/ }, ({ path }) =>
-          Object.hasOwn(stubs, path) ? { path, namespace: 'mock' } : undefined,
-        );
-        b.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: stubs[path] }));
-      },
-    },
-  ],
-});
-const fixture = (globalThis.fixture = {
-  hasImage: true,
-  hasGeminiConfigured: true,
-  settings: { mainEngine: 'gemini', llmKey: '', geminiKey: 'mock', geminiVisionModel: '' },
-  history: [],
-  activeHistoryIndex: 0,
-  getCanvasDataUrl: () => 'image',
-  exportReady: () => true,
-  tools: [],
-  retouchBrush: {},
-  showToast() {},
-});
-const { runAutonomousStudioAgent: run } = await import(
-  'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')
-);
 test('preview with a previous face selection invokes no editing tools', async () => {
   fixture.selectedObjectId = 'face';
   fixture.steps = [

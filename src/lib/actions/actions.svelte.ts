@@ -17,7 +17,7 @@ import {
   defaultColorWheels,
   defaultTransform,
 } from '../studio.svelte';
-import { filmstrip, targets } from '../batch/filmstrip.svelte';
+import { filmstrip, markPasted, targets } from '../batch/filmstrip.svelte';
 import type { FilterInstance } from '../effects/_shared/kit';
 import type { TextLayer } from '../text/textLayers';
 
@@ -295,8 +295,7 @@ export function playAction(a: Action): number {
       };
       applySteps(st, a.steps);
       t.doc = { ...(t.doc ?? { app: 'vibegraph' }), ...st } as unknown as typeof t.doc;
-      t.thumbStale = true;
-      t.edited = true;
+      markPasted(t);
       n++;
     }
     return n;

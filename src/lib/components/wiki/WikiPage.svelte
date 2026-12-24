@@ -9,6 +9,7 @@
     previewBefore,
     renderPreview,
     sampleKit,
+    madeByAi,
     wikiEntries,
     wikiEntry,
   } from '../../wiki';
@@ -161,7 +162,7 @@
             class="absolute inset-x-2.5 bottom-2.5 rounded-none border border-[#2c2c34] bg-[#141417]/95 px-2.5 py-2 text-[11px] leading-relaxed text-[#cfcfd8]"
           >
             <span class="mb-0.5 block text-[9px] font-semibold uppercase tracking-wider text-[#7ab8ff]">
-              AI · no fixed preview
+              {madeByAi(entry) ? 'AI · no fixed preview' : 'No fixed preview'}
             </span>
             {entry.noPreview}
           </div>

@@ -3,8 +3,12 @@
  * can be watched and stopped.
  */
 
+import type { PlanItem } from './agent/plan';
+
 interface AiCursorTask {
   run: (signal: { aborted: boolean }) => Promise<void>;
+  /** Called when it is stopped before its turn came. */
+  dropped?: () => void;
 }
 
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
@@ -46,24 +50,48 @@ function hit(el: HTMLElement, x: number, y: number) {
   return top !== null && el.contains(top);
 }
 
+/** Something the user wrote while the AI was at work. */
+export interface FollowUp {
+  id: string;
+  text: string;
+}
+let written = 0;
+export const followUp = (text: string): FollowUp => ({ id: `F${++written}`, text: text.trim() });
+
 class AgentRun {
   step = $state(1);
   phase = $state('Inspecting photo');
-  pending = $state('');
+  /** Not read by the AI yet. Always a new array when it changes. */
+  inbox = $state.raw<FollowUp[]>([]);
   keepEdges = $state(false);
+  /** The agent's to-do list, shown while it works. */
+  plan = $state.raw<PlanItem[]>([]);
 
   readonly limit: number;
   constructor(limit: number) {
     this.limit = limit;
   }
 
-  continue(instruction = '') {
-    if (instruction.trim()) {
-      this.pending = instruction.trim();
-      if (/\b(?:preserve|keep|lock) (?:the |current |existing )*(?:mask|edges|selection)\b/i.test(this.pending)) {
-        this.keepEdges = true;
-      }
-    }
+  /** What is waiting to be read, or '' for nothing. */
+  get pending(): string {
+    return this.inbox.map((m) => m.text).join('\n');
+  }
+
+  say(text: string) {
+    if (!text.trim()) return;
+    this.inbox = [...this.inbox, followUp(text)];
+    if (/\b(?:preserve|keep|lock) (?:the |current |existing )*(?:mask|edges|selection)\b/i.test(text))
+      this.keepEdges = true;
+  }
+
+  take(): FollowUp[] {
+    const all = this.inbox;
+    if (all.length) this.inbox = [];
+    return all;
+  }
+
+  drop(id: string) {
+    this.inbox = this.inbox.filter((m) => m.id !== id);
   }
 }
 
@@ -85,7 +113,7 @@ class AiCursorController {
   run = $state.raw<AgentRun | null>(null);
 
   startRun(limit: number) {
-    if (this.active || this.run) this.stop();
+    if (this.active || this.run) this.reset();
     const run = new AgentRun(limit);
     this.run = run;
     return run;
@@ -93,7 +121,6 @@ class AiCursorController {
 
   endRun(run: AgentRun) {
     if (this.run === run) this.run = null;
-    run.continue();
   }
 
   visible = $state(false);
@@ -193,10 +220,18 @@ class AiCursorController {
   }
 
   /** Stops everything and gives control back. */
+  /** How often somebody stopped it, as opposed to one piece of work making way for the next. */
+  stops = 0;
   stop() {
+    this.stops++;
+    this.reset();
+  }
+
+  /** Ends whatever it is doing. */
+  reset() {
     this.abortSeq += 1;
     if (this.run) this.endRun(this.run);
-    this.queue.length = 0;
+    for (const task of this.queue.splice(0)) task.dropped?.();
     if (this.currentSignal) this.currentSignal.aborted = true;
     this.running = false;
     this.active = false;
@@ -209,8 +244,8 @@ class AiCursorController {
     this.cancelHide();
   }
 
-  enqueue(run: (signal: { aborted: boolean }) => Promise<void>) {
-    this.queue.push({ run });
+  enqueue(run: AiCursorTask['run'], dropped?: () => void) {
+    this.queue.push({ run, dropped });
     if (!this.running) void this.drain();
   }
 
@@ -420,20 +455,35 @@ class AiCursorController {
   }
 
   /** Moves the cursor over the photo, clicks, and runs the action. */
-  performCanvasAction(label: string, action: () => void, normPoint?: [number, number]) {
-    this.enqueue(async (signal) => {
-      this.label = label;
-      const canvas = document.querySelector<HTMLElement>('[data-main-canvas]');
-      if (canvas && normPoint) {
-        const r = canvas.getBoundingClientRect();
-        const [u, v] = normPoint;
-        await this.moveTo(r.left + r.width * u, r.top + r.height * v, 280, signal);
-      }
-      if (signal.aborted) return;
-      if (canvas && normPoint && hit(canvas, this.x, this.y)) await this.pulseClick(signal);
-      if (!signal.aborted) action();
-      await this.wait(120, signal);
+  /** Resolves when it was done, or stopped. */
+  performCanvasAction(label: string, action: () => void, normPoint?: [number, number]): Promise<void> {
+    return new Promise((resolve) => {
+      this.enqueue(async (signal) => {
+        try {
+          await this.performNow(label, action, normPoint, signal);
+        } finally {
+          resolve();
+        }
+      }, resolve);
     });
+  }
+  private async performNow(
+    label: string,
+    action: () => void,
+    normPoint: [number, number] | undefined,
+    signal: { aborted: boolean },
+  ) {
+    this.label = label;
+    const canvas = document.querySelector<HTMLElement>('[data-main-canvas]');
+    if (canvas && normPoint) {
+      const r = canvas.getBoundingClientRect();
+      const [u, v] = normPoint;
+      await this.moveTo(r.left + r.width * u, r.top + r.height * v, 280, signal);
+    }
+    if (signal.aborted) return;
+    if (canvas && normPoint && hit(canvas, this.x, this.y)) await this.pulseClick(signal);
+    if (!signal.aborted) action();
+    await this.wait(120, signal);
   }
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { makeCanvas, loadImage } from '../../util/canvas';
+  import { MB, PictureCache, pictureBytes } from '../../util/pictureCache';
   import { saveFile } from '../../io/saveFile';
 
   import { validSurface } from '../../util/geometry';
@@ -19,7 +20,14 @@
   import EdgeRefineOverlay from './EdgeRefineOverlay.svelte';
   import { applyProof, gamutShare, getProofLut, peekProofLut } from '../../color/softProof';
   import { onMount, untrack } from 'svelte';
-  import { defaultLayerTransform, studio, type LayerTransform, type StudioLayer } from '../../studio.svelte';
+  import {
+    defaultLayerTransform,
+    studio,
+    type ExportedImage,
+    type ExportOptions,
+    type LayerTransform,
+    type StudioLayer,
+  } from '../../studio.svelte';
   import { movedOffset } from '../../text/surfaceMotion';
   import { prepareProjection, reapplySurfaceTextLayer, type SurfaceQuad } from '../../text/surfaceText';
   import { autoLabelClickedObject } from '../../ai';
@@ -34,6 +42,7 @@
     drawObjectMaskOverlay,
     getDecodedMaskForObject,
     registerAlphaMask,
+    releaseMasks,
   } from '../../selection/maskOverlay';
   import {
     buildNativeCutoutPng,
@@ -68,13 +77,15 @@
     computeHistogram,
     drawBackdropLayer,
     autoToneAdjustments,
-    drawFittedImage,
     drawPostEffects,
     drawTransformedSource,
     rgbToHsl,
   } from '../../render/canvasEngine';
   import {
     applyFilterStack,
+    stackKey,
+    stackSignature,
+    pixelHash,
     activeFilters,
     LENS_TOOL_ID,
     type FilterCache,
@@ -106,10 +117,14 @@
   import PaintOverlay from './PaintOverlay.svelte';
   import PuppetWarpOverlay from './PuppetWarpOverlay.svelte';
   import { puppet } from '../../layers/puppet.svelte';
-  import { applySmartFilters, filtersKey } from '../../layers/smartObjects';
+  import { applySmartFilters, filtersKey, layerEffectsDone, smartFiltersForScreen } from '../../layers/smartObjects';
+  import { runStackInWorker } from '../../effects/stackWorker';
   import { applyAdjustLayer } from '../../layers/adjustLayers';
   import { colorRange } from '../../selection/colorRange.svelte';
   import { currentViewGeometry, activeLens, lensWarpMask } from '../../canvas/viewGeometry';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
+  import { sharpPicture } from '../../render/sharpPicture.svelte';
+  import { MAX_ZOOM, fitWidth, visiblePart } from '../../render/sharpSize';
 
   let mainCanvas = $state<HTMLCanvasElement | null>(null);
   let overlayCanvas = $state<HTMLCanvasElement | null>(null);
@@ -120,7 +135,7 @@
 
   let uploadedImgEl = $state<HTMLImageElement | null>(null);
   let aiImgEl = $state<HTMLImageElement | null>(null);
-  const layerImgCache = new Map<string, HTMLImageElement>();
+  const layerImgCache = new PictureCache<HTMLImageElement>(256 * MB, pictureBytes);
   let layerImgVersion = $state<number>(0);
   let isRunningInpaint = $state<boolean>(false);
   let activeImageId: string | null = null;
@@ -156,10 +171,22 @@
   let pasteboardEl = $state<HTMLDivElement | null>(null);
   let pasteboardW = $state(0);
   let pasteboardH = $state(0);
-  /** Largest stage that fits inside the pasteboard padding (p-6 pt-12 pb-22) without changing shape: every overlay and pointer position assumes it is exactly STAGE_W:STAGE_H. */
+  /** The stage at zoom 1. Largest that fits inside the pasteboard padding (p-6 pt-12 pb-22) without changing shape: every overlay and pointer position assumes it is exactly STAGE_W:STAGE_H. */
+  const dpr = $derived(devicePixelRatio.current ?? 1);
   const stageCssWidth = $derived(
-    Math.max(60, Math.min(STAGE_W, pasteboardW - 48, (pasteboardH - 136) * (STAGE_W / STAGE_H))),
+    fitWidth(pasteboardW - 48, pasteboardH - 136, studio.imageDimensions.width, studio.contentRect.w, dpr),
   );
+  /** Where the zoomed and moved stage starts in the pasteboard. The padding is 24 px at the sides, 48 above, 88 below. */
+  const stageAt = $derived.by(() => {
+    const w = stageCssWidth * studio.zoom,
+      h = (w * STAGE_H) / STAGE_W;
+    const left = (pasteboardW - w) / 2 + studio.panX,
+      top = 48 + (pasteboardH - 136 - h) / 2 + studio.panY;
+    // On whole screen pixels, or the screen blurs what was drawn sharp
+    const whole = (v: number) => Math.round(v * dpr) / dpr;
+    return { left: whole(left), top: whole(top), w, h, dx: whole(left) - left, dy: whole(top) - top };
+  });
+  const seen = $derived(visiblePart(stageAt.left, stageAt.top, stageAt.w, stageAt.h, pasteboardW, pasteboardH));
   // Click markers are only drawn while Shift/Alt is held, i.e. while refining a selection
   let showClickPins = $state(false);
   // Click Select: a press that moves a few px becomes a drag-box prompt instead of a click
@@ -372,7 +399,7 @@
     }
     if (lensMoves) m = lensWarpMask(m, w, h, lensMoves);
     if (toolMaskCache.size > 8) toolMaskCache.clear();
-    toolMaskCache.set(key, m);
+    if (w * h < 3e6) toolMaskCache.set(key, m);
     return m;
   }
 
@@ -446,11 +473,14 @@
     img.src = url;
   });
 
+  const layerUrls = (l: StudioLayer) => [l.imageUrl, l.maskDataUrl, l.occluderUrl, l.shadowUrl, l.frontUrl];
+
   // Layer images and masks, loaded once
   $effect(() => {
     const layers = studio.layers;
+    layerImgCache.release(layers.flatMap(layerUrls), studio.hasImage);
     for (const layer of layers) {
-      for (const url of [layer.imageUrl, layer.maskDataUrl, layer.occluderUrl, layer.shadowUrl, layer.frontUrl]) {
+      for (const url of layerUrls(layer)) {
         if (!url || layerImgCache.has(url)) continue;
         const img = new Image();
         img.onload = () => {
@@ -475,6 +505,15 @@
     img.src = url;
   });
 
+  // Masks: undo can bring back one that was freed
+  $effect(() => {
+    const objects = studio.sceneObjects;
+    releaseMasks(objects, studio.hasImage);
+    for (const obj of objects)
+      if (obj.maskDataUrl && !getDecodedMaskForObject(obj))
+        void decodeSegmentationMask(obj.maskDataUrl).then((d) => d && (studio.localMaskLoads += 1));
+  });
+
   // Adjustments follow their masks: after undo, edits, opening a project or pasting settings
   $effect(() => {
     void studio.sceneObjects;
@@ -489,7 +528,12 @@
     ctx: CanvasRenderingContext2D,
     rect: { x: number; y: number; w: number; h: number },
     only?: StudioLayer[],
+    onScreen = false,
   ) {
+    const filtered = (src: HTMLImageElement | HTMLCanvasElement, layer: StudioLayer) =>
+      onScreen
+        ? smartFiltersForScreen(src, layer.smartFilters)
+        : { picture: applySmartFilters(src, layer.smartFilters), key: filtersKey(layer.smartFilters) };
     drawLayerStack(
       ctx,
       only ?? studio.layers,
@@ -507,19 +551,10 @@
         if (layer.kind === 'shape') {
           if (!layer.shape) return;
           const { width, height } = studio.imageDimensions;
-          compositeStudioLayer(
-            c,
-            applySmartFilters(renderShape(layer.shape, rect.w, rect.h, width, height), layer.smartFilters),
-            maskImg,
-            rect,
-            opacity,
-            blend,
-            layer.transform,
-            layer.bounds,
-            {
-              key: `${layer.id}|shape|${shapeKey(layer.shape)}|${filtersKey(layer.smartFilters)}`,
-            },
-          );
+          const { picture, key } = filtered(renderShape(layer.shape, rect.w, rect.h, width, height), layer);
+          compositeStudioLayer(c, picture, maskImg, rect, opacity, blend, layer.transform, layer.bounds, {
+            key: `${layer.id}|shape|${shapeKey(layer.shape)}|${key}`,
+          });
           return;
         }
         if (inkPreview?.id === layer.id) {
@@ -535,21 +570,12 @@
         const img = layerImgCache.get(layer.imageUrl);
         if (!img) return;
         drawGrabShadow(c, layer, rect);
-        compositeStudioLayer(
-          c,
-          applySmartFilters(layerSource(layer, img), layer.smartFilters),
-          maskImg,
-          rect,
-          opacity,
-          blend,
-          layer.transform,
-          layer.bounds,
-          {
-            shadow: layer.grabbed,
-            relief: activeRelief(layer),
-            key: `${layer.id}|${layer.imageUrl.length}|${layer.maskEnabled ? (layer.maskDataUrl?.length ?? 0) : 0}|${layer.tone ? JSON.stringify(layer.tone) : ''}|${filtersKey(layer.smartFilters)}`,
-          },
-        );
+        const { picture, key } = filtered(layerSource(layer, img), layer);
+        compositeStudioLayer(c, picture, maskImg, rect, opacity, blend, layer.transform, layer.bounds, {
+          shadow: layer.grabbed,
+          relief: activeRelief(layer),
+          key: `${layer.id}|${layer.imageUrl.length}|${layer.maskEnabled ? (layer.maskDataUrl?.length ?? 0) : 0}|${layer.tone ? JSON.stringify(layer.tone) : ''}|${key}`,
+        });
         drawGrabOccluder(c, layer, rect);
         drawGrabFront(c, layer, rect);
       },
@@ -570,51 +596,60 @@
     return i < 0 ? studio.layers.length : i;
   }
 
+  /** The photo on a sheet of STAGE_W * k by STAGE_H * k, moved by `at` when only a part of that is drawn. */
+  function photoRect(k = 1, at = { x: 0, y: 0 }) {
+    const { dx, dy, dw, dh } = computeFittedRect(uploadedImgEl!.width, uploadedImgEl!.height);
+    return { x: dx * k - at.x, y: dy * k - at.y, w: dw * k, h: dh * k };
+  }
+  /** The same for contentRect. */
+  function contentAt(k = 1, at = { x: 0, y: 0 }) {
+    const cr = studio.contentRect;
+    return { x: cr.x * STAGE_W * k - at.x, y: cr.y * STAGE_H * k - at.y, w: cr.w * STAGE_W * k, h: cr.h * STAGE_H * k };
+  }
+
   /** The photo, its repairs, then `onPhoto` (mask edits), then the movable layers on top. */
   function drawSource(
     ctx: CanvasRenderingContext2D,
     backdropOverride: string,
     includeLayers: boolean,
     onPhoto?: (ctx: CanvasRenderingContext2D) => void,
+    /** Pixels for one stage unit: the canvas is a sheet of STAGE_W * k by STAGE_H * k. */
+    k = 1,
   ) {
-    ctx.clearRect(0, 0, STAGE_W, STAGE_H);
+    ctx.clearRect(0, 0, STAGE_W * k, STAGE_H * k);
     if (!uploadedImgEl) return;
 
-    const fitted = computeFittedRect(uploadedImgEl.width, uploadedImgEl.height);
+    const fitted = photoRect(k);
 
     if (backdropOverride !== 'original') {
       drawBackdropLayer(ctx, backdropOverride);
-      const scale = Math.min((STAGE_W - 72) / uploadedImgEl.width, (STAGE_H - 48) / uploadedImgEl.height);
+      const scale = Math.min((STAGE_W - 72) / uploadedImgEl.width, (STAGE_H - 48) / uploadedImgEl.height) * k;
       const dw = uploadedImgEl.width * scale;
       const dh = uploadedImgEl.height * scale;
-      const dx = (STAGE_W - dw) / 2;
-      const dy = (STAGE_H - dh) / 2;
+      const dx = (STAGE_W * k - dw) / 2;
+      const dy = (STAGE_H * k - dh) / 2;
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.45)';
-      ctx.shadowBlur = 32;
+      ctx.shadowBlur = 32 * k;
       ctx.drawImage(uploadedImgEl, dx, dy, dw, dh);
       ctx.restore();
     } else {
-      drawFittedImage(ctx, uploadedImgEl);
-      if (includeLayers)
-        applyRetouchCached(
-          ctx,
-          studio.retouchSpots,
-          { x: fitted.dx, y: fitted.dy, w: fitted.dw, h: fitted.dh },
-          studio.uploadedImageUrl ?? '',
-        );
-      if (includeLayers) applyLiquify(ctx, studio.liquify, { x: fitted.dx, y: fitted.dy, w: fitted.dw, h: fitted.dh });
+      ctx.drawImage(uploadedImgEl, fitted.x, fitted.y, fitted.w, fitted.h);
+      // The remembered result is for the preview, which draws again and again
+      if (includeLayers && k === 1) applyRetouchCached(ctx, studio.retouchSpots, fitted, studio.uploadedImageUrl ?? '');
+      else if (includeLayers) applyRetouch(ctx, studio.retouchSpots, fitted);
+      if (includeLayers) applyLiquify(ctx, studio.liquify, fitted);
     }
 
     if (!includeLayers) return;
 
-    const contentDrawRect = { x: fitted.dx, y: fitted.dy, w: fitted.dw, h: fitted.dh };
+    const contentDrawRect = fitted;
 
     if (studio.layers.length > 0) {
       const split = photoLayerCount();
-      if (split > 0) drawLayers(ctx, contentDrawRect, studio.layers.slice(0, split));
+      if (split > 0) drawLayers(ctx, contentDrawRect, studio.layers.slice(0, split), true);
       onPhoto?.(ctx);
-      if (split < studio.layers.length) drawLayers(ctx, contentDrawRect, studio.layers.slice(split));
+      if (split < studio.layers.length) drawLayers(ctx, contentDrawRect, studio.layers.slice(split), true);
       return;
     }
     onPhoto?.(ctx);
@@ -719,79 +754,108 @@
     if (!rawCtx || !baseCtx || !editedCtx || !mainCtx) return;
 
     drawSource(baseCtx, 'original', false);
-    drawSource(rawCtx, studio.backdropId, true, (c) => {
-      applyPortraitBokeh(c, studio.portraitBokeh, studio.sceneObjects, getMaskLookup);
-      applyObjectLocalEdits(c, studio.sceneObjects, getMaskLookup);
-    });
+    paintSource(rawCtx, 1);
     applyToolStackPreview(rawCtx);
+    const coverage = paintLook(editedCtx, rawCanvas, 1, { x: 0, y: 0 }, true);
+    studio.histogram = computeHistogram(editedCtx, coverage);
+    paintShown(mainCtx, editedCanvas, 1);
 
-    const fit = computeFittedRect(uploadedImgEl.width, uploadedImgEl.height);
-    editedCtx.clearRect(0, 0, STAGE_W, STAGE_H);
-    editedCtx.save();
-    if (studio.backdropId === 'original' && studio.transform.rotation90 % 180 === 0) {
-      editedCtx.beginPath();
-      editedCtx.rect(fit.dx, fit.dy, fit.dw, fit.dh);
-      editedCtx.clip();
+    // The sharp picture is still right when nothing on the photo looks different, e.g. after picking a tool
+    const now = pixelHash(mainCtx.getImageData(0, 0, STAGE_W, STAGE_H).data);
+    const changed = now !== looksLike;
+    looksLike = now;
+    sharp.update(changed);
+  }
+  let looksLike = 0;
+
+  /** The photo with its repairs, layers and mask edits, up to where the effects start. */
+  function paintSource(ctx: CanvasRenderingContext2D, k: number) {
+    drawSource(
+      ctx,
+      studio.backdropId,
+      true,
+      (c) => {
+        applyPortraitBokeh(c, studio.portraitBokeh, studio.sceneObjects, getMaskLookup);
+        applyObjectLocalEdits(c, studio.sceneObjects, getMaskLookup);
+      },
+      k,
+    );
+  }
+
+  /**
+   * Everything after the effects: turning, light and colour, masks, text. `at` is where the canvas starts on the
+   * sheet. With `measure` it returns the pixels before the colour pass, which show what the photo covers.
+   */
+  function paintLook(
+    ctx: CanvasRenderingContext2D,
+    source: HTMLCanvasElement,
+    k: number,
+    at: { x: number; y: number },
+    measure = false,
+  ): Uint8ClampedArray | undefined {
+    const { width, height } = ctx.canvas;
+    const sheet = { w: STAGE_W * k, h: STAGE_H * k };
+    const original = studio.backdropId === 'original';
+    const photo = photoRect(k, at);
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+    if (original && studio.transform.rotation90 % 180 === 0) {
+      ctx.beginPath();
+      ctx.rect(photo.x, photo.y, photo.w, photo.h);
+      ctx.clip();
     }
-    if (studio.adjustments.blur > 0) {
-      editedCtx.filter = `blur(${studio.adjustments.blur}px)`;
-    }
-    drawTransformedSource(editedCtx, rawCanvas, studio.transform);
-    editedCtx.restore();
+    if (studio.adjustments.blur > 0) ctx.filter = `blur(${studio.adjustments.blur * k}px)`;
+    ctx.translate(-at.x, -at.y);
+    drawTransformedSource(ctx, source, studio.transform, sheet.w, sheet.h);
+    ctx.restore();
 
     // GPU colour passes may populate RGB or alpha outside a transparent subject.
     const coverage =
-      studio.backdropId === 'original' && studio.textLayers.length === 0
-        ? editedCtx.getImageData(0, 0, STAGE_W, STAGE_H).data
-        : undefined;
+      measure && original && studio.textLayers.length === 0 ? ctx.getImageData(0, 0, width, height).data : undefined;
     applyPixelAdjustments(
-      editedCtx,
+      ctx,
       studio.adjustments,
       studio.curves,
       studio.hslMixer,
       studio.colorWheels,
-      hiBitUsable()
-        ? hiBitInput(STAGE_W, STAGE_H, { x: fit.dx, y: fit.dy, w: fit.dw, h: fit.dh }, studio.transform)
-        : undefined,
+      hiBitUsable() ? hiBitInput(sheet.w, sheet.h, photoRect(k), studio.transform, at) : undefined,
+      undefined,
+      sheet.w,
     );
-    applyLocalAdjustments(editedCtx, studio.localAdjustments, {
-      x: studio.contentRect.x * STAGE_W,
-      y: studio.contentRect.y * STAGE_H,
-      w: studio.contentRect.w * STAGE_W,
-      h: studio.contentRect.h * STAGE_H,
-    });
-    drawPostEffects(
-      editedCtx,
-      studio.adjustments,
-      studio.backdropId === 'original' ? { x: fit.dx, y: fit.dy, w: fit.dw, h: fit.dh } : undefined,
-    );
+    const content = contentAt(k, at);
+    applyLocalAdjustments(ctx, studio.localAdjustments, content);
+    drawPostEffects(ctx, studio.adjustments, original ? photo : { x: -at.x, y: -at.y, ...sheet }, k);
     // Type layers sit on top of every photo edit (the one being typed into is drawn by its editor)
-    drawTextLayers(
-      editedCtx,
-      studio.textLayers,
-      {
-        x: studio.contentRect.x * STAGE_W,
-        y: studio.contentRect.y * STAGE_H,
-        w: studio.contentRect.w * STAGE_W,
-        h: studio.contentRect.h * STAGE_H,
-      },
-      studio.editingTextId,
-    );
+    drawTextLayers(ctx, studio.textLayers, content, studio.editingTextId);
+    return coverage;
+  }
 
-    studio.histogram = computeHistogram(editedCtx, coverage);
-
-    mainCtx.clearRect(0, 0, STAGE_W, STAGE_H);
+  /** What of the edited photo is shown: before / after, soft proof, clipping warning and the crop. */
+  function paintShown(ctx: CanvasRenderingContext2D, edited: HTMLCanvasElement, k: number, at = { x: 0, y: 0 }) {
+    const { width, height } = ctx.canvas;
+    const original = () => {
+      if (k === 1) return ctx.drawImage(baseCanvas!, 0, 0);
+      const p = photoRect(k, at);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(uploadedImgEl!, p.x, p.y, p.w, p.h);
+    };
+    ctx.clearRect(0, 0, width, height);
     if (studio.peekOriginal) {
-      mainCtx.drawImage(baseCanvas, 0, 0);
+      original();
     } else if (studio.splitEnabled) {
-      const splitX = Math.round(STAGE_W * studio.splitPos);
-      mainCtx.drawImage(baseCanvas, 0, 0, splitX, STAGE_H, 0, 0, splitX, STAGE_H);
-      mainCtx.drawImage(editedCanvas, splitX, 0, STAGE_W - splitX, STAGE_H, splitX, 0, STAGE_W - splitX, STAGE_H);
+      const splitX = Math.max(0, Math.min(width, Math.round(STAGE_W * k * studio.splitPos - at.x)));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, height);
+      ctx.clip();
+      original();
+      ctx.restore();
+      if (splitX < width) ctx.drawImage(edited, splitX, 0, width - splitX, height, splitX, 0, width - splitX, height);
     } else {
-      mainCtx.drawImage(editedCanvas, 0, 0);
+      ctx.drawImage(edited, 0, 0);
     }
-    if (studio.softProof.enabled && !studio.peekOriginal) drawSoftProof(mainCtx);
-    if (studio.showClipping && !studio.peekOriginal) drawClippingWarning(mainCtx);
+    if (studio.softProof.enabled && !studio.peekOriginal) drawSoftProof(ctx, k, at);
+    if (studio.showClipping && !studio.peekOriginal) drawClippingWarning(ctx, k, at);
 
     const isCropped =
       studio.transform.x > 0.001 ||
@@ -800,21 +864,28 @@
       studio.transform.h < 0.999;
 
     if (isCropped && studio.activeTool !== 'crop' && !studio.peekOriginal) {
-      const cr = studio.backdropId === 'original' ? studio.contentRect : { x: 0, y: 0, w: 1, h: 1 };
-      const bx = cr.x * STAGE_W;
-      const by = cr.y * STAGE_H;
-      const bw = cr.w * STAGE_W;
-      const bh = cr.h * STAGE_H;
-      const cx = bx + studio.transform.x * bw;
-      const cy = by + studio.transform.y * bh;
-      const cw = studio.transform.w * bw;
-      const ch = studio.transform.h * bh;
+      const b =
+        studio.backdropId === 'original' ? contentAt(k, at) : { x: -at.x, y: -at.y, w: STAGE_W * k, h: STAGE_H * k };
+      const cx = b.x + studio.transform.x * b.w;
+      const cy = b.y + studio.transform.y * b.h;
+      const cw = studio.transform.w * b.w;
+      const ch = studio.transform.h * b.h;
       // Outside the crop is only cleared here: the pixels are still there when Crop is opened again
-      mainCtx.clearRect(0, 0, STAGE_W, Math.max(0, cy));
-      mainCtx.clearRect(0, cy + ch, STAGE_W, Math.max(0, STAGE_H - (cy + ch)));
-      mainCtx.clearRect(0, cy, Math.max(0, cx), ch);
-      mainCtx.clearRect(cx + cw, cy, Math.max(0, STAGE_W - (cx + cw)), ch);
+      ctx.clearRect(0, 0, width, Math.max(0, cy));
+      ctx.clearRect(0, cy + ch, width, Math.max(0, height - (cy + ch)));
+      ctx.clearRect(0, cy, Math.max(0, cx), ch);
+      ctx.clearRect(cx + cw, cy, Math.max(0, width - (cx + cw)), ch);
     }
+  }
+
+  /** The part of the canvas that has the photo on it, on whole pixels. */
+  function photoPixels(ctx: CanvasRenderingContext2D, k: number, at: { x: number; y: number }) {
+    const c = contentAt(k, at);
+    const x = Math.max(0, Math.floor(c.x)),
+      y = Math.max(0, Math.floor(c.y));
+    const w = Math.min(ctx.canvas.width - x, Math.ceil(k === 1 ? c.w : c.x + c.w - x)),
+      h = Math.min(ctx.canvas.height - y, Math.ceil(k === 1 ? c.h : c.y + c.h - y));
+    return { x, y, w, h };
   }
 
   /**
@@ -823,7 +894,7 @@
    * happens just after this frame so the UI never freezes mid-render.
    */
   let proofBuildKey: string | null = null;
-  function drawSoftProof(ctx: CanvasRenderingContext2D) {
+  function drawSoftProof(ctx: CanvasRenderingContext2D, k = 1, at = { x: 0, y: 0 }) {
     const sp = studio.softProof;
     const key = `${sp.targetId}|${sp.intent}|${sp.paper}`;
     const lut = peekProofLut(sp.targetId, sp.intent, sp.paper);
@@ -840,18 +911,18 @@
       }
       return;
     }
-    const cr = studio.contentRect;
-    let x = Math.max(0, Math.floor(cr.x * STAGE_W));
-    const y = Math.max(0, Math.floor(cr.y * STAGE_H));
-    const x1 = Math.min(STAGE_W, Math.ceil((cr.x + cr.w) * STAGE_W));
-    const h = Math.min(STAGE_H - y, Math.ceil(cr.h * STAGE_H));
-    if (studio.splitEnabled) x = Math.max(x, Math.round(STAGE_W * studio.splitPos));
+    const c = contentAt(k, at);
+    const { y, h, ...photo } = photoPixels(ctx, k, at);
+    let { x } = photo;
+    const x1 = Math.min(ctx.canvas.width, Math.ceil(c.x + c.w));
+    if (studio.splitEnabled) x = Math.max(x, Math.round(STAGE_W * k * studio.splitPos - at.x));
     const w = x1 - x;
     if (w <= 0 || h <= 0) return;
     const img = ctx.getImageData(x, y, w, h);
     const oog = gamutShare(img.data, lut);
     applyProof(img.data, lut, sp.gamut);
     ctx.putImageData(img, x, y);
+    if (k !== 1) return;
     if (
       studio.proofStatus.building ||
       studio.proofStatus.oog === null ||
@@ -861,12 +932,8 @@
   }
 
   /** Pure white (any channel at 255) shows red, pure black (all at 0) blue, like Lightroom's J. */
-  function drawClippingWarning(ctx: CanvasRenderingContext2D) {
-    const cr = studio.contentRect;
-    const x = Math.max(0, Math.floor(cr.x * STAGE_W));
-    const y = Math.max(0, Math.floor(cr.y * STAGE_H));
-    const w = Math.min(STAGE_W - x, Math.ceil(cr.w * STAGE_W));
-    const h = Math.min(STAGE_H - y, Math.ceil(cr.h * STAGE_H));
+  function drawClippingWarning(ctx: CanvasRenderingContext2D, k = 1, at = { x: 0, y: 0 }) {
+    const { x, y, w, h } = photoPixels(ctx, k, at);
     if (w <= 0 || h <= 0) return;
     const img = ctx.getImageData(x, y, w, h);
     const d = img.data;
@@ -902,6 +969,7 @@
     outCtx.clearRect(0, 0, STAGE_W, STAGE_H);
 
     void studio.maskVersion;
+    void studio.localMaskLoads;
     const viewMode = studio.maskView;
     const liveHover = hoverPreview;
     const geo = currentViewGeometry();
@@ -1000,19 +1068,12 @@
     }
   }
 
-  $effect(() => {
-    void mainCanvas;
-    void studio.hasImage;
+  /** Everything paintSource() draws from. */
+  function watchSource() {
     void studio.maskVersion;
     void studio.backdropId;
-    void studio.inpaintRemoved;
-    void studio.splitEnabled;
-    void studio.splitPos;
-    void studio.peekOriginal;
-    void studio.activeTool;
     void studio.sceneObjects;
-    void studio.filters;
-    void studio.filterInteractionAt;
+    void studio.contentRect;
     void uploadedImgEl;
     void aiImgEl;
     void layerImgVersion;
@@ -1053,6 +1114,31 @@
     void studio.aiLayer.visible;
     void studio.aiLayer.opacity;
     void studio.aiLayer.blendMode;
+    void studio.portraitBokeh.enabled;
+    void studio.portraitBokeh.blurPx;
+    void studio.portraitBokeh.subjectObjectId;
+    void studio.localMaskLoads;
+    void studio.layerEffectsReady;
+    void JSON.stringify(studio.retouchSpots);
+    void studio.liquify;
+  }
+  let sourceVersion = 0;
+  $effect(() => {
+    watchSource();
+    sourceVersion++;
+  });
+
+  $effect(() => {
+    watchSource();
+    void mainCanvas;
+    void studio.hasImage;
+    void studio.inpaintRemoved;
+    void studio.splitEnabled;
+    void studio.splitPos;
+    void studio.peekOriginal;
+    void studio.activeTool;
+    void studio.filters;
+    void studio.filterInteractionAt;
     void studio.adjustments.exposure;
     void studio.adjustments.contrast;
     void studio.adjustments.highlights;
@@ -1071,9 +1157,6 @@
     void studio.adjustments.blur;
     void studio.hslMixer;
     void studio.colorWheels;
-    void studio.portraitBokeh.enabled;
-    void studio.portraitBokeh.blurPx;
-    void studio.portraitBokeh.subjectObjectId;
     void studio.adjustments.vignette;
     void studio.adjustments.grain;
     void studio.adjustments.fade;
@@ -1096,10 +1179,58 @@
     void JSON.stringify(studio.localAdjustments);
     void studio.showClipping;
     void studio.softProof;
-    void studio.localMaskLoads;
-    void JSON.stringify(studio.retouchSpots);
-    void studio.liquify;
     scheduleRender();
+  });
+
+  // ---------------- The sharp picture over the preview (render/sharpPicture.svelte.ts) ----------------
+  const sharp = sharpPicture({
+    view: () =>
+      !seen ||
+      !uploadedImgEl ||
+      studio.loadedImageUrl !== studio.uploadedImageUrl ||
+      studio.batchBusy ||
+      studio.grabJob ||
+      studio.layerEffectsWaiting
+        ? null
+        : { onScreen: stageAt.w * dpr, seen, photoW: uploadedImgEl.naturalWidth, photoShare: studio.contentRect.w },
+    sourceKey: () => `${sourceVersion}`,
+    source: (ctx, k) => {
+      ctx.imageSmoothingQuality = 'high';
+      paintSource(ctx, k);
+    },
+    effects: (k) => {
+      const stack = activeFilters(studio.filters);
+      if (!stack.length) return null;
+      const c = contentAt(k);
+      const x = Math.max(0, Math.round(c.x)),
+        y = Math.max(0, Math.round(c.y));
+      const at = {
+        x,
+        y,
+        w: Math.min(Math.round(STAGE_W * k) - x, Math.round(c.w)),
+        h: Math.min(Math.round(STAGE_H * k) - y, Math.round(c.h)),
+      };
+      const masks = () => stack.map((f) => (f.target === 'photo' ? null : toolMaskFor(f, at.w, at.h)));
+      return { key: `${stackSignature(stack)}|${toolMaskSig()}`, at, stack, masks };
+    },
+    look: (ctx, from, k, at) => void paintLook(ctx, from, k, at),
+    show: paintShown,
+    slow: () =>
+      studio.adjustments.denoise > 0 ||
+      studio.adjustments.clarity !== 0 ||
+      studio.adjustments.sharpen > 0 ||
+      studio.localAdjustments.length > 0 ||
+      studio.softProof.enabled ||
+      studio.showClipping,
+  });
+  $effect(() => {
+    // Zoomed, moved, or the window or screen changed
+    void seen;
+    void stageAt;
+    untrack(() => sharp.update(false));
+  });
+  $effect(() => {
+    if (!studio.hasImage) untrack(() => sharp.clear());
   });
 
   onMount(() => {
@@ -1209,6 +1340,7 @@
     studio.exportReady = () => {
       void layerImgVersion;
       if (
+        studio.layerEffectsWaiting ||
         studio.grabJob ||
         studio.projectionJobs ||
         !studio.loadedImageUrl ||
@@ -1227,28 +1359,12 @@
           ].every((url) => !url || layerImgCache.has(url)),
       );
     };
-    studio.getNativeExportDataUrl = (opts = {}) => {
-      if (!studio.exportReady()) return { dataUrl: '', width: 0, height: 0 };
-      const mime = opts.mime ?? 'image/png';
-      const quality = opts.quality ?? 0.92;
+    /** The full-size photo with its layers, up to where the effects start. */
+    const exportSource = (photo: HTMLImageElement, opts: ExportOptions) => {
       const scaleMode = opts.scaleMode ?? 'native';
-      if (!studio.hasImage || !uploadedImgEl) {
-        return { dataUrl: '', width: 0, height: 0 };
-      }
-
-      // Cut-out
-      if (opts.cutoutObjectId) {
-        const obj = studio.sceneObjects.find((o) => o.id === opts.cutoutObjectId);
-        const decoded = obj ? getMaskLookup(obj) : undefined;
-        if (obj && decoded) {
-          return buildNativeCutoutPng(uploadedImgEl, obj, decoded, studio.contentRect, true);
-        }
-        return { dataUrl: '', width: 0, height: 0 };
-      }
-
       // "Native" is the photo's real size. The limit is what a canvas can hold (16384 px a side, about 120 MP)
-      const natW = Math.max(16, uploadedImgEl.naturalWidth || uploadedImgEl.width);
-      const natH = Math.max(16, uploadedImgEl.naturalHeight || uploadedImgEl.height);
+      const natW = Math.max(16, photo.naturalWidth || photo.width);
+      const natH = Math.max(16, photo.naturalHeight || photo.height);
       const MAX_EDGE = 16384;
       const MAX_AREA = 120_000_000;
       const maxEdge =
@@ -1286,10 +1402,10 @@
         rctx.save();
         rctx.shadowColor = 'rgba(0,0,0,0.45)';
         rctx.shadowBlur = Math.round(32 * (fullW / STAGE_W));
-        rctx.drawImage(uploadedImgEl, padX, padY, fullW - padX * 2, fullH - padY * 2);
+        rctx.drawImage(photo, padX, padY, fullW - padX * 2, fullH - padY * 2);
         rctx.restore();
       } else {
-        rctx.drawImage(uploadedImgEl, 0, 0, fullW, fullH);
+        rctx.drawImage(photo, 0, 0, fullW, fullH);
         applyRetouch(rctx, studio.retouchSpots, { x: 0, y: 0, w: fullW, h: fullH });
         applyLiquify(rctx, studio.liquify, { x: 0, y: 0, w: fullW, h: fullH });
       }
@@ -1319,10 +1435,17 @@
         );
       }
 
-      applyFilterStack(rctx, { x: 0, y: 0, w: fullW, h: fullH }, studio.filters, {
-        scale: fullW / Math.max(1, studio.contentRect.w * STAGE_W),
-        maskFor: toolMaskFor,
-      });
+      return { rawFull, rctx, fullW, fullH, scale: fullW / Math.max(1, studio.contentRect.w * STAGE_W) };
+    };
+
+    /** Everything after the effects: colour, masks, text, crop, and the file. */
+    const finishExport = (
+      { rawFull, fullW, fullH }: ReturnType<typeof exportSource>,
+      opts: ExportOptions,
+    ): ExportedImage => {
+      const mime = opts.mime ?? 'image/png';
+      const quality = opts.quality ?? 0.92;
+      const fullRect = { x: 0, y: 0, w: fullW, h: fullH };
 
       const editFull = document.createElement('canvas');
       editFull.width = fullW;
@@ -1388,6 +1511,59 @@
       finalC.height = sh;
       finalC.getContext('2d')!.drawImage(editFull, sx, sy, sw, sh, 0, 0, sw, sh);
       return { dataUrl: encodeWithProfile(finalC, mime, quality, opts.profile), width: sw, height: sh };
+    };
+
+    studio.getNativeExportDataUrl = (opts = {}) => {
+      if (!studio.exportReady()) return { dataUrl: '', width: 0, height: 0 };
+      if (!studio.hasImage || !uploadedImgEl) {
+        return { dataUrl: '', width: 0, height: 0 };
+      }
+
+      // Cut-out
+      if (opts.cutoutObjectId) {
+        const obj = studio.sceneObjects.find((o) => o.id === opts.cutoutObjectId);
+        const decoded = obj ? getMaskLookup(obj) : undefined;
+        if (obj && decoded) {
+          return buildNativeCutoutPng(uploadedImgEl, obj, decoded, studio.contentRect, true);
+        }
+        return { dataUrl: '', width: 0, height: 0 };
+      }
+
+      const source = exportSource(uploadedImgEl, opts);
+      const { rctx, fullW, fullH, scale } = source;
+      applyFilterStack(rctx, { x: 0, y: 0, w: fullW, h: fullH }, studio.filters, { scale, maskFor: toolMaskFor });
+      return finishExport(source, opts);
+    };
+
+    /** The last effects result, for trying file formats and qualities in the Export window. */
+    let exported: { key: string; out: ImageData } | null = null;
+    let forgetExported: ReturnType<typeof setTimeout> | undefined;
+    studio.exportImage = async (opts = {}) => {
+      await layerEffectsDone();
+      // Work out the effects for the photo as it is now, then draw it again: if it was changed
+      // meanwhile the key is another one, and the effects are worked out for that.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const active = activeFilters(studio.filters);
+        if (opts.cutoutObjectId || !active.length || !uploadedImgEl || !studio.exportReady()) break;
+        const source = exportSource(uploadedImgEl, opts);
+        const { rctx, fullW: w, fullH: h, scale } = source;
+        const pixels = rctx.getImageData(0, 0, w, h);
+        const key = `${stackKey(pixels.data, w, h, active, toolMaskSig())}|${scale}`;
+        if (exported?.key === key) {
+          rctx.putImageData(exported.out, 0, 0);
+          clearTimeout(forgetExported);
+          forgetExported = setTimeout(() => (exported = null), 30_000);
+          return finishExport(source, opts);
+        }
+        const masks = active.map((f) => (f.target === 'photo' ? null : toolMaskFor(f, w, h)));
+        try {
+          exported = { key, out: new ImageData(await runStackInWorker(pixels.data, w, h, active, scale, masks), w, h) };
+        } catch (err) {
+          console.warn('Effects in the background failed', err);
+          break;
+        }
+      }
+      return studio.getNativeExportDataUrl!(opts);
     };
 
     studio.refineSelectedEdge = async (edge, label) => {
@@ -2572,7 +2748,7 @@
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    studio.zoom = Math.max(0.25, Math.min(4, Number((studio.zoom * factor).toFixed(2))));
+    studio.zoom = Math.max(0.25, Math.min(MAX_ZOOM, Number((studio.zoom * factor).toFixed(2))));
   }
 </script>
 
@@ -2717,7 +2893,8 @@
           : studio.showObjectOverlay && hoveredObj
             ? 'cursor-pointer'
             : ''}"
-    style="width: {stageCssWidth}px; transform: translate3d({studio.panX}px, {studio.panY}px, 0) scale({studio.zoom}); transform-origin: center; will-change: transform;"
+    style="width: {stageCssWidth}px; transform: translate3d({studio.panX + stageAt.dx}px, {studio.panY +
+      stageAt.dy}px, 0) scale({studio.zoom}); transform-origin: center; will-change: transform;"
   >
     {#if studio.backdropId === 'original'}
       {@const rot90 = Math.abs(studio.transform.rotation90) % 180 === 90}
@@ -2759,7 +2936,18 @@
       data-main-canvas
       width={STAGE_W}
       height={STAGE_H}
-      class="relative block w-full h-auto"
+      class="relative block w-full h-auto {sharp.visible && sharp.covers(seen) ? 'opacity-0' : ''}"
+    ></canvas>
+    <!-- The same picture at screen resolution, as soon as it is ready. The preview below still takes the clicks -->
+    <canvas
+      {@attach (c) => {
+        sharp.screen = c;
+        return () => (sharp.screen = null);
+      }}
+      data-sharp={sharp.visible ? sharp.width : undefined}
+      class="pointer-events-none absolute {sharp.visible ? '' : 'invisible'}"
+      style={sharp.style}
+      aria-hidden="true"
     ></canvas>
 
     {#if studio.activeTool === 'retouch' && !studio.peekOriginal}

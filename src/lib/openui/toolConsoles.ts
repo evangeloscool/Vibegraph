@@ -8,6 +8,7 @@ import { escapeText } from './escapeText';
 import { FILTER_LIST, getFilterDef, type ToolTarget } from '../effects/filters';
 import type { SceneObject } from '../selection/sceneObjects';
 import type { ToneControlKey } from '../studio.svelte';
+import { toneLine } from './toneMeta';
 
 type ToolStep = { tool: string; values?: Record<string, number | string>; apply?: boolean };
 type ToneStep = { key: ToneControlKey; value: number };
@@ -21,28 +22,6 @@ interface ToolIntent {
   /** Background/subject target requested but no object exists to anchor it. */
   needsSubject: boolean;
 }
-
-const TONE_META: Record<ToneControlKey, { label: string; min: number; max: number; unit?: string }> = {
-  exposure: { label: 'Exposure', min: -100, max: 100 },
-  contrast: { label: 'Contrast', min: -100, max: 100 },
-  highlights: { label: 'Highlights', min: -100, max: 100 },
-  shadows: { label: 'Shadows', min: -100, max: 100 },
-  whites: { label: 'Whites', min: -100, max: 100 },
-  blacks: { label: 'Blacks', min: -100, max: 100 },
-  warmth: { label: 'Temperature', min: -100, max: 100 },
-  tint: { label: 'Tint', min: -100, max: 100 },
-  vibrance: { label: 'Vibrance', min: -100, max: 100 },
-  saturation: { label: 'Saturation', min: -100, max: 100 },
-  hue: { label: 'Hue', min: -180, max: 180, unit: '°' },
-  sharpen: { label: 'Sharpen', min: 0, max: 100 },
-  clarity: { label: 'Clarity', min: -100, max: 100 },
-  dehaze: { label: 'Dehaze', min: -100, max: 100 },
-  denoise: { label: 'Denoise', min: 0, max: 100 },
-  blur: { label: 'Blur', min: 0, max: 20, unit: 'px' },
-  vignette: { label: 'Vignette', min: 0, max: 100, unit: '%' },
-  grain: { label: 'Grain', min: 0, max: 100, unit: '%' },
-  fade: { label: 'Fade', min: 0, max: 100, unit: '%' },
-};
 
 /** Named looks: several tools + tone values chosen together. */
 const RECIPES: { re: RegExp; title: string; tools: ToolStep[]; tones: ToneStep[]; related: string[] }[] = [
@@ -265,12 +244,6 @@ function valuesLiteral(values?: Record<string, number | string>): string {
     .join(', ')} }`;
 }
 
-function toneLine(id: string, t: ToneStep): string {
-  const m = TONE_META[t.key];
-  const v = Math.max(m.min, Math.min(m.max, t.value));
-  return `${id} = ToneSlider("${t.key}", "${m.label}", ${m.min}, ${m.max}, "${m.unit ?? ''}", ${v})`;
-}
-
 /** Recommended cards → console with presets, related tools and the applied stack. */
 export function buildToolIntentConsole(intent: ToolIntent, prompt: string): string {
   const ids: string[] = [];
@@ -285,7 +258,7 @@ export function buildToolIntentConsole(intent: ToolIntent, prompt: string): stri
   intent.tones.forEach((t, i) => {
     const id = `s${i}`;
     ids.push(id);
-    lines.push(toneLine(id, t));
+    lines.push(toneLine(id, t.key, t.value));
   });
 
   const sections = ['recSec'];
@@ -312,16 +285,20 @@ export function buildToolIntentConsole(intent: ToolIntent, prompt: string): stri
   return `root = Console("${escapeText(title)}", "", [${sections.join(', ')}])\n${out.join('\n')}`;
 }
 
-/** Console for one tool: the card (applied with defaults or given values) + related tools + stack. */
+/** Console for one tool: the card (applied with defaults or given values), and what goes with it. */
 export function buildToolConsole(
   tool: string,
   target: ToolTarget = 'photo',
   values?: Record<string, number | string>,
+  /** With the effect's fixed list of related ones. Not where ideas for the photo follow. */
+  related = true,
 ): string {
   const def = getFilterDef(tool);
   if (!def) return buildCatalogConsole();
+  const card = `FilterTool("${def.id}", ${valuesLiteral(values)}, "${target}", true)`;
+  if (!related) return `root = Console("${escapeText(def.name)}", "", [card])\ncard = ${card}`;
   return `root = Console("${escapeText(def.name)}", "", [card, nextSec])
-card = FilterTool("${def.id}", ${valuesLiteral(values)}, "${target}", true)
+card = ${card}
 nextSec = Section("Goes well with", "", [next], true)
 next = ToolCatalog([${def.related.map((r) => `"${r}"`).join(', ')}], "${target}")`;
 }
@@ -330,20 +307,4 @@ export function buildCatalogConsole(): string {
   return `root = Console("All Tools", "", [allSec])
 allSec = Section("Tools", "${FILTER_LIST.length}", [all])
 all = ToolCatalog([])`;
-}
-
-/** Tools worth recommending up front for the current photo / selection (keyless heuristic). */
-export function recommendToolsFor(
-  selected: SceneObject | null,
-  stats?: { mean?: number; stdDev?: number } | null,
-): string[] {
-  if (selected) return ['surfaceBlur', 'unsharpMask', 'bloom', 'spotlight'];
-  const recs: string[] = [];
-  const mean = stats?.mean ?? 128;
-  const sd = stats?.stdDev ?? 60;
-  if (sd < 45) recs.push('levels', 'hdrToning');
-  if (mean < 90) recs.push('hdrToning', 'bloom');
-  if (mean > 170) recs.push('levels');
-  recs.push('unsharpMask', 'vibranceBoost', 'crossProcess', 'tiltShift', 'bloom', 'blackWhite');
-  return [...new Set(recs)].slice(0, 6);
 }

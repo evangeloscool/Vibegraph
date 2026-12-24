@@ -334,29 +334,28 @@ interface SampledColor {
   y: number;
 }
 
-export interface SuggestionActionPayload {
-  id: string;
-  title: string;
-  tag: string;
-  accent?: string;
-  actionType:
-    | 'remove-object'
-    | 'recolor-object'
-    | 'restyle-ai'
-    | 'replace-bg'
-    | 'blur-object'
-    | 'relight-ai'
-    | 'open-curves'
-    | 'open-crop'
-    | 'open-typo'
-    | 'auto-tone'
-    | 'label-style'
-    | 'restore-object';
-  prompt: string;
-  colorHex?: string;
-  blurPx?: number;
-  labelText?: string;
-  labelBgHex?: string;
+export interface ExportOptions {
+  /** Skip the crop (full photo, layer coordinates). */
+  noCrop?: boolean;
+  /** Leave the text layers out. */
+  noText?: boolean;
+  mime?: string;
+  quality?: number;
+  scaleMode?: 'native' | 'half' | '2k' | '4k' | 'web';
+  cutoutObjectId?: string | null;
+  /** Output colour space (embedded as an ICC profile in JPEG / PNG). Default sRGB. */
+  profile?: import('./color/iccProfiles').ColorProfileId;
+  /** 16-bit export: return 16-bit RGB pixels (sRGB) in rgb16 instead of an encoded file. */
+  bits16?: boolean;
+}
+export interface ExportedImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+  /** bits16 only: RGB, 3 values per pixel, 0..65535. */
+  rgb16?: Uint16Array;
+  /** bits16 only: true when the colour grade really was computed above 8 bits. */
+  precise?: boolean;
 }
 
 /** Undo steps kept per photo. Steps share unchanged objects, so this stays light. */
@@ -548,7 +547,7 @@ export function defaultAdjustments(): Adjustments {
     dehaze: 0,
     denoise: 0,
     blur: 0,
-    vignette: 8,
+    vignette: 0,
     grain: 0,
     fade: 0,
     grayscale: false,
@@ -897,30 +896,10 @@ class StudioStore {
 
   // Callbacks registered by Canvas / App
   getCanvasDataUrl: ((mime?: string, quality?: number, scale?: number) => string) | null = null;
-  getNativeExportDataUrl:
-    | ((opts?: {
-        /** Skip the crop (full photo, layer coordinates). */
-        noCrop?: boolean;
-        /** Leave the text layers out. */
-        noText?: boolean;
-        mime?: string;
-        quality?: number;
-        scaleMode?: 'native' | 'half' | '2k' | '4k' | 'web';
-        cutoutObjectId?: string | null;
-        /** Output colour space (embedded as an ICC profile in JPEG / PNG). Default sRGB. */
-        profile?: import('./color/iccProfiles').ColorProfileId;
-        /** 16-bit export: return 16-bit RGB pixels (sRGB) in rgb16 instead of an encoded file. */
-        bits16?: boolean;
-      }) => {
-        dataUrl: string;
-        width: number;
-        height: number;
-        /** bits16 only: RGB, 3 values per pixel, 0..65535. */
-        rgb16?: Uint16Array;
-        /** bits16 only: true when the colour grade really was computed above 8 bits. */
-        precise?: boolean;
-      })
-    | null = null;
+  /** The finished picture at full size, at once. Slow effects freeze the app meanwhile: use exportImage where you can wait. */
+  getNativeExportDataUrl: ((opts?: ExportOptions) => ExportedImage) | null = null;
+  /** The same picture, with the effects worked out in the background. */
+  exportImage: ((opts?: ExportOptions) => Promise<ExportedImage>) | null = null;
   getCleanImageDataUrl: ((mime?: string, quality?: number) => string) | null = null;
   segmentPrompt:
     | ((prompt: {
@@ -931,6 +910,10 @@ class StudioStore {
     | null = null;
   /** Bumped when an AI mask image finishes decoding, so the canvas redraws with it. */
   localMaskLoads = $state(0);
+  /** Bumped when effects on a big layer are ready (layers/smartObjects.ts), so the canvas redraws with them. */
+  layerEffectsReady = $state(0);
+  /** Big layers whose effects are still being worked out. */
+  layerEffectsWaiting = $state(0);
 
   runAutoTone: (() => void) | null = null;
   /** Streams the OpenUI console for one tool (catalog clicks, applied-tool rows). */
@@ -941,7 +924,8 @@ class StudioStore {
   openSidePanel: ((id: 'edit' | 'history' | 'masks' | 'retouch' | 'presets' | 'text') => void) | null = null;
   refreshSelectionPanel: (() => void) | null = null;
   selectObjectAndStreamUI: ((objectId: string | null) => Promise<void>) | null = null;
-  runSuggestionCard: ((item: SuggestionActionPayload) => Promise<void>) | null = null;
+  /** Does what a recommendation says (ai/requests/idea.ts). */
+  runIdea: ((idea: import('./ai/ideas').Idea) => Promise<void>) | null = null;
   runDirectEdit: ((instruction: string) => Promise<void>) | null = null;
   cycleSelectedGranularity: (() => void) | null = null;
   invertSelectedMask: (() => void) | null = null;
@@ -1491,7 +1475,14 @@ class StudioStore {
     try {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ ...this.settings, modelDefaultsVersion: 2, imageKey: '', geminiKey: '', ideogramKey: '', llmKey: '' }),
+        JSON.stringify({
+          ...this.settings,
+          modelDefaultsVersion: 2,
+          imageKey: '',
+          geminiKey: '',
+          ideogramKey: '',
+          llmKey: '',
+        }),
       );
     } catch {
       // ignore
@@ -1887,10 +1878,11 @@ class StudioStore {
       snap.base.url !== '@source' &&
       snap.base.url !== this.uploadedImageUrl
     ) {
-      // a different base photo (Canvas Size and friends): the canvas reloads it
+      // a different base photo (Canvas Size and friends): the canvas reloads it. The step's own masks,
+      // put back above, were made on that photo.
       this.uploadedImageUrl = snap.base.url;
       this.imageDimensions = { width: snap.base.w, height: snap.base.h };
-      this.sceneObjects = [];
+      this.maskVersion += 1;
       this.selectedObjectId = null;
     }
     this.textLayers = cloneTexts(snap.textLayers);

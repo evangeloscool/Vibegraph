@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { hasTool, toolSource } from './toolSource.mjs';
 
 const { outputFiles } = await build({
   entryPoints: ['src/lib/selection/maskMath.ts'],
@@ -36,12 +37,12 @@ test('a mask fingerprint changes with the image', () => {
 });
 
 test('the AI tool manifest and its handler cover the same mask actions', () => {
-  const src = readFileSync('src/lib/ai/studioTools.ts', 'utf8');
-  const actions = src
-    .match(/args: \{ action: ("select"[^,]+),/)[1]
+  const actions = readFileSync('src/lib/ai/tools/masks.ts', 'utf8')
+    .match(/args: .\{ action: ("select"[^,]+),/)[1]
     .match(/"(\w+)"/g)
     .map((s) => s.slice(1, -1));
-  const handler = src.slice(src.indexOf("case 'manage_mask'"), src.indexOf("case 'gradient_recolor'"));
+  const src = readFileSync('src/lib/ai/tools/masks.ts', 'utf8');
+  const handler = src.slice(src.indexOf('  manage_mask: {'));
   assert.equal(actions.length, 12);
   for (const a of actions) assert.ok(handler.includes(`action === '${a}'`), a);
 });
@@ -110,10 +111,9 @@ test('a close-up keeps its surroundings and gives up when it would show nearly e
 });
 
 test('every masking tool the AI is told about exists, and panel masks stay protected from all of them', () => {
-  const tools = readFileSync('src/lib/ai/studioTools.ts', 'utf8');
+  const tools = toolSource();
   for (const name of frame.PLACED) {
-    assert.match(tools, new RegExp(`^(\\d\\.|  ) ${name}$`, 'm'), `${name} is documented`);
-    if (name !== 'look_closer') assert.ok(tools.includes(`case '${name}'`), `${name} runs`);
+    if (name !== 'look_closer') assert.ok(hasTool(tools, name), `${name} is documented and runs`);
   }
   const agent = readFileSync('src/lib/ai/studioAgent.ts', 'utf8');
   assert.ok(agent.includes("decision.action === 'look_closer'"));

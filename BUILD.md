@@ -9,7 +9,7 @@ npm run tauri build -- --no-bundle
 ./scripts/build-setup.ps1
 ~~~
 
-The wizard embeds the MSI and writes the installer to `outputs/submission/Vibegraph-0.1.0-Beta`. Change the product code and version when shipping a new release. Preserve the upgrade code.
+The wizard embeds the MSI and writes the installer to `outputs/release/Vibegraph-0.2.0-Beta`. When shipping a new release, change the version and the product code, and add the old code to the earlier versions in `VibegraphSetup.cs`. Preserve the upgrade code.
 
 ## Rebuilding with modified rawler
 

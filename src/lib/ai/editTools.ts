@@ -5,7 +5,7 @@ import { magicWand, maskDims, maskToUrl, objectMask, type ContentMask } from '..
 import { combine } from '../selection/maskMath';
 import { studio, type BlendMode } from '../studio.svelte';
 import { readPoints } from './maskFrame';
-import type { ToolExecResult } from './studioTools';
+import type { ToolExecResult } from './tools/types';
 
 const fail = (summary: string): ToolExecResult => ({ ok: false, summary });
 const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);

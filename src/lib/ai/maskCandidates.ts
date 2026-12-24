@@ -33,6 +33,33 @@ export function pickBestCandidate(
   return best;
 }
 
+/** The candidate that fills the box best without leaving it, and agrees with the clicks. */
+export function pickInBox(
+  cands: EdgeTamMaskCandidate[] | null | undefined,
+  box: { x0: number; y0: number; x1: number; y1: number },
+  pos: Array<{ x: number; y: number }>,
+  neg: Array<{ x: number; y: number }>,
+): EdgeTamMaskCandidate | null {
+  let best: EdgeTamMaskCandidate | null = null,
+    bestScore = 0.35;
+  for (const c of cands ?? []) {
+    if (!c.pixelCount) continue;
+    const w = Math.min(box.x1, c.nx + c.nw) - Math.max(box.x0, c.nx),
+      h = Math.min(box.y1, c.ny + c.nh) - Math.max(box.y0, c.ny);
+    if (w <= 0 || h <= 0) continue;
+    const shared = w * h,
+      all = (box.x1 - box.x0) * (box.y1 - box.y0) + c.nw * c.nh - shared;
+    const hits = pos.length ? pos.filter((p) => candidateContainsPoint(c, p)).length / pos.length : 1;
+    const misses = neg.length ? neg.filter((p) => candidateContainsPoint(c, p)).length / neg.length : 0;
+    const score = shared / all + 0.5 * (hits - 1) - 0.5 * misses + 0.1 * c.iou;
+    if (score > bestScore) {
+      best = c;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 type PanelLimit = Pick<VisionLocateResult, 'boundary'>;
 
 export function panelBox(location?: PanelLimit) {

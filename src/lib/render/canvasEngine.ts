@@ -1,5 +1,7 @@
 import { applyPortrait, hasPortrait } from '../retouch/portrait';
+import { hexToRgb } from '../effects/_shared/kit';
 import { gpuColorPass } from './gpuColorPass';
+import { brightnessAt, repaint } from './repaint';
 import { warpedLayer } from '../layers/freeTransform';
 import type { HiBitInput } from './hiBitSource';
 import type {
@@ -340,8 +342,35 @@ function hasLocalEdit({ localEdit: e }: SceneObject): boolean {
   );
 }
 
-// Color alone leaves white paint white. Multiply first to carry surface
-// shading into the new paint, then restore the requested hue on colored surfaces.
+/** How bright the lit parts of an area are (0..1). `mask` covers the area x, y, w, h of `src`. */
+function litBrightness(
+  src: HTMLCanvasElement,
+  mask: HTMLCanvasElement | null,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  // A small copy is enough, and gives the preview and the full-size export the same answer
+  const k = Math.min(1, 160 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  const cx = c.getContext('2d', { willReadFrequently: true })!;
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
+  if (mask) {
+    cx.globalCompositeOperation = 'destination-in';
+    cx.drawImage(mask, 0, 0, c.width, c.height);
+  }
+  return brightnessAt(cx.getImageData(0, 0, c.width, c.height).data, 0.8);
+}
+
+/**
+ * Paints the area in a new colour. What was there decides only how the light falls on it: its lit
+ * parts become the colour itself, darker parts its shades, and highlights go towards white. So dark
+ * blue wood can become bright yellow, and white cloth dark red.
+ */
 function applyObjectTint(
   ctx: CanvasRenderingContext2D,
   color: string,
@@ -350,16 +379,23 @@ function applyObjectTint(
   y: number,
   w: number,
   h: number,
+  lit: number,
 ) {
+  const left = Math.max(0, Math.floor(x)),
+    top = Math.max(0, Math.floor(y));
+  const width = Math.min(ctx.canvas.width, Math.ceil(x + w)) - left;
+  const height = Math.min(ctx.canvas.height, Math.ceil(y + h)) - top;
+  if (width <= 0 || height <= 0) return;
+  const img = ctx.getImageData(left, top, width, height);
+  repaint(img.data, hexToRgb(color), Math.min(1, strength / 100), lit);
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  c.getContext('2d')!.putImageData(img, 0, 0);
+  // Drawn, not put back, so that a clip on `ctx` still counts
   ctx.save();
-  const amount = Math.min(1, strength / 100);
-  ctx.fillStyle = color;
-  ctx.globalCompositeOperation = 'multiply';
-  ctx.globalAlpha = amount * amount;
-  ctx.fillRect(x, y, w, h);
-  ctx.globalCompositeOperation = 'color';
-  ctx.globalAlpha = amount;
-  ctx.fillRect(x, y, w, h);
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.drawImage(c, left, top);
   ctx.restore();
 }
 
@@ -498,7 +534,8 @@ export function applyObjectLocalEdits(
         }
 
         if (e.tintHex && e.tintStrength > 0) {
-          applyObjectTint(lctx, e.tintHex, e.tintStrength, x, y, w, h);
+          const lit = litBrightness(snap, decoded.binaryCanvas, x, y, w, h);
+          applyObjectTint(lctx, e.tintHex, e.tintStrength, x, y, w, h, lit);
         }
       }
 
@@ -571,7 +608,7 @@ export function applyObjectLocalEdits(
     }
 
     if (e.tintHex && e.tintStrength > 0) {
-      applyObjectTint(ctx, e.tintHex, e.tintStrength, x, y, w, h);
+      applyObjectTint(ctx, e.tintHex, e.tintStrength, x, y, w, h, litBrightness(snap, null, x, y, w, h));
     }
 
     ctx.restore();
@@ -653,11 +690,6 @@ export function computeFittedRect(imgW: number, imgH: number) {
       h: dh / STAGE_H,
     },
   };
-}
-
-export function drawFittedImage(ctx: CanvasRenderingContext2D, img: HTMLImageElement) {
-  const { dx, dy, dw, dh } = computeFittedRect(img.width, img.height);
-  ctx.drawImage(img, dx, dy, dw, dh);
 }
 
 export function buildCurveLut(points: CurvePoint[]): Uint8Array {
@@ -843,6 +875,8 @@ export function applyPixelAdjustments(
   hi?: HiBitInput,
   /** 16-bit export: receives the colour pass as floats (GPU only; stays null otherwise). */
   floatOut?: { data: Float32Array | null },
+  /** How wide the whole sheet is, when this canvas is only a part of it. */
+  sheetW = ctx.canvas.width || STAGE_W,
 ) {
   // The inputs are usually Svelte $state proxies; every property read on a proxy goes through
   // a trap, and the per-pixel loop below reads several settings per pixel. One plain copy per
@@ -1163,7 +1197,7 @@ export function applyPixelAdjustments(
   // Clarity: local contrast in the midtones
   if ((adj.clarity ?? 0) !== 0) {
     const amount = (adj.clarity / 100) * 0.85;
-    const rad = Math.max(3, Math.round(7 * (W / STAGE_W)));
+    const rad = Math.max(3, Math.round(7 * (sheetW / STAGE_W)));
     const luma = new Float32Array(W * H);
     for (let i = 0, p = 0; i < W * H; i++, p += 4) {
       luma[i] = 0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2];
@@ -1235,9 +1269,9 @@ export function drawTransformedSource(
   ctx: CanvasRenderingContext2D,
   source: HTMLCanvasElement,
   transform: CropTransformState,
+  W = ctx.canvas.width || STAGE_W,
+  H = ctx.canvas.height || STAGE_H,
 ) {
-  const W = ctx.canvas.width || STAGE_W;
-  const H = ctx.canvas.height || STAGE_H;
   ctx.save();
   ctx.translate(W / 2, H / 2);
   const rad = ((transform.rotation90 + transform.straighten) * Math.PI) / 180;
@@ -1254,6 +1288,8 @@ export function drawPostEffects(
   ctx: CanvasRenderingContext2D,
   adj: Adjustments,
   bounds?: { x: number; y: number; w: number; h: number },
+  /** Pixels for one stage unit. */
+  s = (ctx.canvas.width || STAGE_W) / STAGE_W,
 ) {
   const W = ctx.canvas.width || STAGE_W;
   const H = ctx.canvas.height || STAGE_H;
@@ -1261,7 +1297,6 @@ export function drawPostEffects(
   const by = bounds ? bounds.y : 0;
   const bw = bounds ? bounds.w : W;
   const bh = bounds ? bounds.h : H;
-  const s = W / STAGE_W;
 
   ctx.save();
   if (bounds) {

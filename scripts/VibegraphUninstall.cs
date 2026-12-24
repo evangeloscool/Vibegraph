@@ -7,12 +7,12 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Uninstall Vibegraph")]
 [assembly: System.Reflection.AssemblyProduct("Vibegraph")]
-[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
 
 sealed class Uninstall : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern int MsiQueryProductState(string product);
-    const string Code="{AEAC251A-ED8A-448B-8879-93EC2BF44879}";
+    const string Code="{536DD4C2-A7B9-4D5A-B0E0-C133A2A1717B}";
     readonly CheckBox clean = new CheckBox {
         Text="  Also delete settings, saved API keys and caches", Checked=true,
         FlatStyle=FlatStyle.Flat, ForeColor=Color.FromArgb(166,207,255),

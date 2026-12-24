@@ -16,6 +16,8 @@ interface ActiveStepPrompt {
   totalSteps?: number;
   description?: string;
   options: StepOption[];
+  /** Asked in the chat: shown above the chat bar, and a typed answer counts too. */
+  inChat?: boolean;
 }
 
 interface PendingResolver {
@@ -43,6 +45,11 @@ class StepPlannerState {
       this.activeProgram = '';
     }
     entry.resolve(optionId);
+  }
+
+  /** An answer in the user's own words, to a question of the chat. */
+  type(text: string) {
+    if (this.activePrompt?.inChat) this.choose(this.activePrompt.planId, text);
   }
 
   cancel(planId: string) {
@@ -77,6 +84,25 @@ export const stepPlanner = new StepPlannerState();
 
 const esc = (s: string) => JSON.stringify(s);
 
+const card = (p: ActiveStepPrompt) =>
+  `root = StepChoice(${esc(p.stepTitle)}, ${p.stepIndex ?? 1}, ${p.totalSteps ?? 2}, ${esc(p.description ?? '')}, ${esc(p.planId)}, ${JSON.stringify(p.options)})`;
+
+/** The agent's own question. Resolves with the answer, clicked or typed, or null when it is dismissed. */
+export function askUser(question: string, options: string[]): Promise<string | null> {
+  stepPlanner.cancelAll();
+  const planId = `ask-${++planCounter}-${Date.now()}`;
+  const labels = options.map((o) => o.trim().slice(0, 60));
+  stepPlanner.activePlanId = planId;
+  stepPlanner.activePrompt = {
+    planId,
+    stepTitle: question.slice(0, 200),
+    options: labels.map((label) => ({ id: label, label })),
+    inChat: true,
+  };
+  stepPlanner.activeProgram = card(stepPlanner.activePrompt);
+  return new Promise((resolve) => resolvers.set(planId, { resolve }));
+}
+
 /** Asks, and resolves with the choice, or null when it is cancelled. */
 export async function askUserStepViaOpenUI(opts: {
   consoleTitle: string;
@@ -108,7 +134,6 @@ export async function askUserStepViaOpenUI(opts: {
   }
   aiCursor.label = '';
 
-  const optsLiteral = JSON.stringify(opts.options);
   stepPlanner.activePlanId = planId;
   stepPlanner.activePrompt = {
     planId,
@@ -118,7 +143,7 @@ export async function askUserStepViaOpenUI(opts: {
     description: opts.description,
     options: opts.options,
   };
-  stepPlanner.activeProgram = `root = StepChoice(${esc(opts.stepTitle)}, ${opts.stepIndex ?? 1}, ${opts.totalSteps ?? 2}, ${esc(opts.description ?? '')}, ${esc(planId)}, ${optsLiteral})`;
+  stepPlanner.activeProgram = card(stepPlanner.activePrompt);
 
   return new Promise<string | null>((resolve) => {
     resolvers.set(planId, { resolve });

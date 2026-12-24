@@ -54,6 +54,8 @@ Edit its file. Nothing else needs to change: the sliders panel, the AI's tool li
 ## Where the rest lives
 
 - `../filters.ts`: the engine (looks effects up by id, runs your stack of effects, caching).
+- `../stackWorker.ts`: runs the same stack in the background, for exports and big layers. So `run` can only use what it is
+  given: no `document`, `window` or app state.
 - `../canvasEngine.ts`: the basic sliders (exposure, curves, HSL, colour wheels) and drawing layers.
 - `../looks.ts`: preset looks.
 - `../wiki/`: the Effects Wiki browser (sliders, looks and curves pages, and preview rendering).

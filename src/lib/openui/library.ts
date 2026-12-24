@@ -2,7 +2,7 @@ import { createLibrary, defineComponent } from '@openuidev/svelte-lang';
 import Console, { schema as consoleSchema } from './Console.svelte';
 import Section, { schema as sectionSchema } from './Section.svelte';
 import ObjectScope, { schema as objectScopeSchema } from './ObjectScope.svelte';
-import SuggestionDeck, { schema as suggestionDeckSchema } from './SuggestionDeck.svelte';
+import Recommendations, { schema as recommendationsSchema } from './Recommendations.svelte';
 import ApiKeySetup, { schema as apiKeySetupSchema } from './ApiKeySetup.svelte';
 import StartPhotos, { schema as startPhotosSchema } from './StartPhotos.svelte';
 import StartTour, { schema as startTourSchema } from './StartTour.svelte';
@@ -35,6 +35,8 @@ import ActiveTools, { schema as activeToolsSchema } from './ActiveTools.svelte';
 import StepChoice, { schema as stepChoiceSchema } from './StepChoice.svelte';
 import ExportCard, { schema as exportCardSchema } from './ExportCard.svelte';
 import { describeToolsForPrompt } from '../effects/filters';
+import { catalogueText } from '../wiki/forAi';
+import { IDEA_RULES } from '../ai/ideas';
 import { presetGridLiteral } from '../presets/looks';
 
 export const vibegraphLibrary = createLibrary({
@@ -74,11 +76,11 @@ export const vibegraphLibrary = createLibrary({
       component: ObjectScope,
     }),
     defineComponent({
-      name: 'SuggestionDeck',
+      name: 'Recommendations',
       description:
-        'Clickable grid of visual AI edit suggestion cards (instead of text advice). Use this whenever suggesting edits or improvements.',
-      props: suggestionDeckSchema,
-      component: SuggestionDeck,
+        'Ideas for what to do next, each with a reason and a preview on the photo. The only component for suggesting anything: an effect with settings, a slider, a look, a curve, any tool or panel, or a request for the agent. Nothing changes until the user clicks one. Items as described under IDEAS.',
+      props: recommendationsSchema,
+      component: Recommendations,
     }),
     defineComponent({
       name: 'StartPhotos',
@@ -238,7 +240,7 @@ export const vibegraphLibrary = createLibrary({
     defineComponent({
       name: 'ToolCatalog',
       description:
-        'Grid of tool shortcuts. With a list of tool ids (also "panel:relight|curves|colorlab|crop|layers|backdrop|typography|inpaint" and "util:autotone|eyedropper|grab|split|fit") it shows those as recommended next tools; with an empty list it shows the full catalog by category. Optional default target for clicked tools.',
+        'Grid of shortcuts to anything in the app. With a list of tool ids or CATALOGUE ids ("feature:lens", "look:cine", "slider:clarity"; also "panel:relight|curves|colorlab|crop|layers|backdrop|typography|inpaint" and "util:autotone|eyedropper|grab|split|fit") it shows those as recommended next tools; with an empty list it shows the full catalog by category. Optional default target for clicked tools.',
       props: toolCatalogSchema,
       component: ToolCatalog,
     }),
@@ -281,11 +283,15 @@ export function getStudioSystemPrompt(): string {
       '2. NEVER render text prompt input boxes in the sidebar - the user already has one main input bar.',
       '3. Output ONLY valid OpenUI Lang statements rooted at Console(title, "", [...]).',
       '4. You do the edit by choosing tools AND their values. Look at the photo and pick values that suit it (portraits: gentle; landscapes: can be bolder). The user then fine-tunes the sliders.',
-      '5. Layout, in this order: (a) Section("Recommended", "AI", [...]) with ONLY the 1-6 cards that do what the user asked, each with your values: FilterTool(tool, {param: value}, target, true) for effects, ToneSlider(control, label, min, max, unit, value) for light/colour, ObjectSlider(control, label, min, max, unit, value) for the selected object; (b) optionally Section("AI Presets", "1-Click", [SmartPresets(...)]) with 3 strengths of the tone values; (c) Section("Try Next", "", [ToolCatalog([3-6 related tool ids], target)]); (d) a SuggestionDeck only for generative steps tools cannot do (add/remove/replace objects, relight, new background).',
+      '5. Layout, in this order: (a) Section("Recommended", "AI", [...]) with ONLY the 1-6 cards that do what the user asked, each with your values: FilterTool(tool, {param: value}, target, true) for effects, ToneSlider(control, label, min, max, unit, value) for light/colour, ObjectSlider(control, label, min, max, unit, value) for the selected object; (b) optionally Section("AI Presets", "1-Click", [SmartPresets(...)]) with 3 strengths of the tone values; (c) Section("Ideas for this photo", "", [Recommendations([3-5 ideas])]) for what could come next.',
       '6. target: "background" = everything except the selected subject (e.g. blur background), "object" = only the selected subject (e.g. smooth skin), else "photo". Object/background need a selected object; the request context says if one is selected.',
-      '7. To change a tool that is already applied, emit FilterTool for it again with the new values. Use apply=false for optional extras you are only suggesting.',
+      '7. To change a tool that is already applied, emit FilterTool for it again with the new values. What you are only suggesting goes into Recommendations.',
+      'IDEAS, the items of Recommendations:',
+      IDEA_RULES,
       'TOOLS (id [category] summary. Params):',
       describeToolsForPrompt(),
+      'CATALOGUE of everything else in the app (id Name: what it is good for). Recommendations can use all of it, by id:',
+      catalogueText(),
     ].join('\n'),
   });
 }
